@@ -220,7 +220,7 @@ pgadmin:
   maintenance-db-name: digitdevdb
   persistence:
     enabled: true
-    storageClassName: ""              # cluster default StorageClass
+    storageClassName: gp3             # QuantumApps dev trial: "" means no class in Kubernetes (PVC stayed Pending); gp3 is our cluster default
     dataDirSize: 2Gi
   ingress:
     additionalAnnotations: |
