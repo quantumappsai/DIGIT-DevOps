@@ -6,7 +6,7 @@
 variable "cluster_name" {
   description = "Name of the Kubernetes cluster (EKS) and environment name"
   type        = string
-  default     = <cluster_name> #REPLACE
+  default     = "quantumapps-dev-digit" #REPLACE
   validation {
     condition = (
       length(var.cluster_name) >= 3 &&
@@ -32,12 +32,12 @@ variable "vpc_cidr_block" {
 
 variable "network_availability_zones" {
   description = "Configure availability zones configuration for VPC. Leave as default for India. Recommendation is to have subnets in at least two availability zones"
-  default = ["ap-south-1a", "ap-south-1b"] #REPLACE IF NEEDED
+  default = ["us-west-2a", "us-west-2b"] #REPLACE IF NEEDED
 }
 
 variable "availability_zones" {
   description = "Amazon EKS runs and scales the Kubernetes control plane across multiple AWS Availability Zones to ensure high availability. Specify a comma separated list to have a cluster spanning multiple zones. Note that this will have cost implications"
-  default = ["ap-south-1b"] #REPLACE IF NEEDED
+  default = ["us-west-2a"] #REPLACE IF NEEDED
 }
 
 variable "kubernetes_version" {
@@ -101,7 +101,7 @@ variable "max_worker_nodes" {
 variable "db_name" {
   description = "RDS DB name. Make sure there are no hyphens or other special characters in the DB name. Else, DB creation will fail"
   type        = string
-  default     = <db_name> #REPLACE
+  default     = "digitdevdb" #REPLACE
   validation {
     condition = (
       length(var.db_name) >= 3 &&
@@ -120,7 +120,7 @@ EOT
 variable "db_username" {
   description = "RDS database user name"
   type        = string
-  default     = <db_username> #REPLACE
+  default     = "digitdevuser" #REPLACE
   validation {
     condition = (
       length(var.db_username) >= 3 &&
@@ -214,4 +214,15 @@ variable "vpc_flow_logs" {
   description = "Enable VPC flow logs to CloudWatch Logs."
   type        = bool
   default     = false
+}
+
+# Cost tags on every resource (quantum-infra-util standard: ProjectName / Environment / AppName)
+variable "cost_tags" {
+  description = "Tags used for cost reports"
+  type        = map(string)
+  default = {
+    ProjectName = "quantumapps"
+    Environment = "dev"
+    AppName     = "digit"
+  }
 }

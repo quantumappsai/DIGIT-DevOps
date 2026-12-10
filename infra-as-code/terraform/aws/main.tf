@@ -1,10 +1,10 @@
 terraform {
   backend "s3" {
-    bucket = <terraform_state_bucket_name>
+    bucket = "quantumapps-dev-digit-tf-state-401172147355"
     key    = "terraform-setup/terraform.tfstate"
-    region = "ap-south-1"
+    region = "us-west-2"
     # The below line is optional depending on whether you are using DynamoDB for state locking and consistency
-    dynamodb_table = <terraform_state_bucket_name>
+    dynamodb_table = "quantumapps-dev-digit-tf-state-401172147355"
     # The below line is optional if your S3 bucket is encrypted
     encrypt = true
   }
@@ -83,7 +83,7 @@ resource "kubernetes_secret" "egov-filestore" {
 # and changes how presigned URLs are served, so it is left as an opt-in.
 #trivy:ignore:AWS-0132
 resource "aws_s3_bucket" "filestore_bucket" {
-  bucket = "${var.cluster_name}-filestore-bucket"
+  bucket = "${var.cluster_name}-files-${data.aws_caller_identity.current.account_id}"
 
   tags = {
     "KubernetesCluster" = var.cluster_name
@@ -159,7 +159,7 @@ data "aws_iam_policy_document" "filestore_bucket_policy" {
 }
 
 resource "aws_iam_policy" "filestore_policy" {
-  name        = "${var.cluster_name}-filestore_policy"  # Replace with your desired policy name
+  name        = "${var.cluster_name}-filestore-policy"  # Replace with your desired policy name
   description = "Filestore Policy for S3 access"
   policy = jsonencode({
     "Version" = "2012-10-17"
@@ -246,6 +246,8 @@ module "eks" {
   source          = "terraform-aws-modules/eks/aws"
   version         = "~> 21.0"
   name    = var.cluster_name
+  iam_role_name            = "${var.cluster_name}-cluster-role"
+  iam_role_use_name_prefix = false
   kubernetes_version = var.kubernetes_version
   vpc_id          = module.network.vpc_id
   enable_cluster_creator_admin_permissions = true
@@ -296,6 +298,8 @@ module "eks_managed_node_group" {
   source = "terraform-aws-modules/eks/aws//modules/eks-managed-node-group"
   version         = "~> 21.0"
   name            = "${var.cluster_name}-spot"
+  iam_role_name            = "${var.cluster_name}-node-role"
+  iam_role_use_name_prefix = false
   ami_type        = local.ami_type_map[var.architecture]
   cluster_name    = var.cluster_name
   kubernetes_version = var.kubernetes_version
@@ -330,17 +334,19 @@ module "eks_managed_node_group" {
   labels = {
     Environment = var.cluster_name
   }
-  tags = {
+  tags = merge(var.cost_tags, {
     "KubernetesCluster" = var.cluster_name
     "Name"              = var.cluster_name
-  }
+  })
 }
 
 module "ebs_csi_irsa" {
   depends_on = [module.eks]
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts"
   version = "6.6.1"
-  name = "ebs-csi-driver-${var.cluster_name}"
+  name            = "${var.cluster_name}-ebs-csi-role"
+  use_name_prefix = false
+  policy_name     = "${var.cluster_name}-ebs-csi-policy"
   attach_ebs_csi_policy = true
   oidc_providers = {
     this = {
@@ -452,6 +458,9 @@ resource "kubernetes_storage_class" "ebs_csi_encrypted_gp3_storage_class" {
     fsType    = "ext4"
     encrypted = true
     type      = "gp3"
+    tagSpecification_1 = "ProjectName=${var.cost_tags["ProjectName"]}"
+    tagSpecification_2 = "Environment=${var.cost_tags["Environment"]}"
+    tagSpecification_3 = "AppName=${var.cost_tags["AppName"]}"
   }
 }
 

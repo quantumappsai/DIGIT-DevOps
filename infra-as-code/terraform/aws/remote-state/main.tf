@@ -1,5 +1,8 @@
 provider "aws" {
-  region = "ap-south-1"
+  region = "us-west-2"
+  default_tags {
+    tags = var.cost_tags
+  }
 }
 
 resource "aws_s3_bucket" "terraform_state" {

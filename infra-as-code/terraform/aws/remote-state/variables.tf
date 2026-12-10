@@ -1,7 +1,7 @@
 variable "bucket_name" {
   description = "S3 bucket for Terraform remote state (also used as the DynamoDB lock table name)"
   type        = string
-  default     = <terraform_state_bucket_name>
+  default     = "quantumapps-dev-digit-tf-state-401172147355"
   validation {
     condition = (
       length(var.bucket_name) >= 3 &&
@@ -18,5 +18,15 @@ State bucket name must follow S3 bucket naming rules:
 - Not start with xn--, sthree-, or amzn-s3-demo-
 - Not end with -s3alias or --ol-s3
 EOT
+  }
+}
+# Cost tags on every resource (quantum-infra-util standard: ProjectName / Environment / AppName)
+variable "cost_tags" {
+  description = "Tags used for cost reports"
+  type        = map(string)
+  default = {
+    ProjectName = "quantumapps"
+    Environment = "dev"
+    AppName     = "digit"
   }
 }
