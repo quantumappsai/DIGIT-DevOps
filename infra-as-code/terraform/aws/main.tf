@@ -117,45 +117,16 @@ resource "aws_s3_bucket_lifecycle_configuration" "filestore_bucket" {
   }
 }
 
-# AWS-0086/0087/0091/0093: the filestore bucket is public-read by design - the
-# bucket policy below grants anonymous s3:GetObject so DIGIT can serve file links
-# without signing. Turning these on would block that policy and break file URLs.
-#trivy:ignore:AWS-0086
-#trivy:ignore:AWS-0087
-#trivy:ignore:AWS-0091
-#trivy:ignore:AWS-0093
+# QuantumApps dev trial: the filestore bucket is private (no public bucket policy, all public
+# access blocked). eGov's default made it public-read for unsigned file links; changed on request.
+# The filestore service still reads and writes with its own IAM user (filestore_policy below).
 resource "aws_s3_bucket_public_access_block" "filestore_bucket_access" {
   bucket = aws_s3_bucket.filestore_bucket.id
 
-  block_public_acls       = false
-  block_public_policy     = false
-  ignore_public_acls      = false
-  restrict_public_buckets = false
-}
-
-resource "aws_s3_bucket_policy" "filestore_bucket_policy" {
-  depends_on = [aws_s3_bucket_public_access_block.filestore_bucket_access]
-  bucket = aws_s3_bucket.filestore_bucket.id
-  policy = data.aws_iam_policy_document.filestore_bucket_policy.json
-}
-
-data "aws_iam_policy_document" "filestore_bucket_policy" {
-  depends_on = [aws_s3_bucket_public_access_block.filestore_bucket_access]
-  statement {
-    sid           = "PublicReadGetObject"
-    principals {
-      type        = "*"
-      identifiers = ["*"]
-    }
-
-    actions = [
-      "s3:GetObject",
-    ]
-
-    resources = [
-      "${aws_s3_bucket.filestore_bucket.arn}/*",
-    ]
-  }
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
 }
 
 resource "aws_iam_policy" "filestore_policy" {
