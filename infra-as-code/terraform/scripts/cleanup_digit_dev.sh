@@ -27,7 +27,7 @@
 #   ./infra-as-code/terraform/scripts/cleanup_digit_dev.sh dev --apply    # delete
 set -euo pipefail
 
-export AWS_PROFILE="${AWS_PROFILE:-aws-dev}" AWS_REGION="${AWS_REGION:-us-west-2}"
+export AWS_PROFILE="${AWS_PROFILE:-aws-dev}" AWS_REGION="${AWS_REGION:-us-west-2}" AWS_PAGER=""   # no pager prompts
 cd "$(dirname "$0")/../../.."   # repo root
 
 ENV_NAME="${1:-}"; APPLY=false
@@ -59,7 +59,7 @@ for t in aws jq kubectl helm helmfile sops terraform; do
 done
 PLUGINS=$(helm plugin list) || { echo "❌ helm cannot list its plugins" >&2; exit 1; }
 for pl in diff secrets; do
-    awk '{print $1}' <<<"$PLUGINS" | grep -qxF "$pl" || { echo "❌ helm plugin ${pl} not installed" >&2; exit 1; }
+    awk -v p="$pl" '$1==p{f=1} END{exit !f}' <<<"$PLUGINS" || { echo "❌ helm plugin ${pl} not installed" >&2; exit 1; }
 done
 WHO=$(aws sts get-caller-identity --query Arn --output text)
 [[ "$WHO" == "$EXPECTED_ARN" ]] || { echo "❌ Running as ${WHO}, expected ${EXPECTED_ARN}" >&2; exit 1; }
@@ -143,18 +143,31 @@ fi
 # ---------------------------------------------------------------------------------------------
 step "3. Load balancers made by Kubernetes"
 if $CLUSTER_UP; then
-    SVC_LIST=$(kubectl get svc -A --no-headers) || { echo "❌ kubectl cannot list services. Fix access and re-run." >&2; exit 1; }
-    LB_SVCS=$(awk '$3=="LoadBalancer"{print $1"/"$2}' <<<"$SVC_LIST")
+    # lb_svcs: LoadBalancer services in the cluster as namespace/name (fails if kubectl fails).
+    lb_svcs() {
+        local s
+        s=$(kubectl get svc -A --no-headers) || return 1
+        awk '$3=="LoadBalancer"{print $1"/"$2}' <<<"$s"
+    }
+    LB_SVCS=$(lb_svcs) || { echo "❌ kubectl cannot list services. Fix access and re-run." >&2; exit 1; }
+    if $APPLY && [[ -n "$LB_SVCS" ]]; then
+        # Kubernetes keeps the service (Terminating) until its load balancer is deleted: wait up to 5 minutes.
+        for _ in $(seq 1 30); do
+            echo "   waiting for LoadBalancer service(s) to be removed: $(tr '\n' ' ' <<<"$LB_SVCS")"; sleep 10
+            LB_SVCS=$(lb_svcs) || { echo "❌ kubectl cannot list services. Fix access and re-run." >&2; exit 1; }
+            [[ -z "$LB_SVCS" ]] && break
+        done
+    fi
     if [[ -n "$LB_SVCS" ]]; then
         echo "$LB_SVCS" | sed 's/^/   still a LoadBalancer service: /'
-        $APPLY && { echo "❌ A LoadBalancer service is still there; step 1 did not remove it." >&2; exit 1; }
+        $APPLY && { echo "❌ A LoadBalancer service is still there after 5 minutes; step 1 did not remove it." >&2; exit 1; }
     else
         echo "✅ No LoadBalancer services"
     fi
 fi
 LB_ARNS=$(aws resourcegroupstaggingapi get-resources --resource-type-filters elasticloadbalancing:loadbalancer \
     --tag-filters "Key=kubernetes.io/cluster/${CLUSTER},Values=owned" --query 'ResourceTagMappingList[].ResourceARN' --output text)
-[[ -n "$LB_ARNS" && "$LB_ARNS" != "None" ]] && echo "   load balancer still in AWS (Kubernetes deletes it a minute after its service): ${LB_ARNS}" || echo "✅ No load balancer tagged for ${CLUSTER}"
+[[ -n "$LB_ARNS" && "$LB_ARNS" != "None" ]] && echo "   load balancer still in AWS (Kubernetes deletes it when its service is removed): ${LB_ARNS}" || echo "✅ No load balancer tagged for ${CLUSTER}"
 # lb_exists <arn>: 0 = still in AWS, 1 = deleted (classic ELB, or ALB/NLB); any other error stops the script.
 lb_exists() {
     local arn=$1 err
@@ -181,7 +194,8 @@ fi
 step "4. DNS record ${DNS_NAME} (zone quantumapps.in only)"
 RECORDS=$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" \
     --query "ResourceRecordSets[?Name=='${DNS_NAME}']" --output json)
-if [[ "$(jq length <<<"$RECORDS")" -eq 0 ]]; then
+REC_COUNT=$(jq length <<<"$RECORDS")
+if [[ "$REC_COUNT" -eq 0 ]]; then
     echo "✅ No record ${DNS_NAME}"
 else
     jq -r '.[] | "   \(.Name) \(.Type) -> \(.AliasTarget.DNSName // ([.ResourceRecords[]?.Value]|join(",")))"' <<<"$RECORDS"
@@ -200,7 +214,7 @@ bucket_exists() {
 
 # empty_bucket <bucket>: deletes every object version and delete marker, 1000 at a time.
 empty_bucket() {
-    local b=$1 page n out
+    local b=$1 page n out PAGE_COUNT
     if ! bucket_exists "$b"; then echo "✅ Bucket ${b} not found"; return 0; fi
     n=$(aws s3api list-object-versions --bucket "$b" --output json | jq '[(.Versions // [])[], (.DeleteMarkers // [])[]] | length')
     echo "   ${b}: ${n} object version(s) / delete marker(s)"
@@ -208,7 +222,8 @@ empty_bucket() {
     while :; do
         page=$(aws s3api list-object-versions --bucket "$b" --max-keys 1000 --no-paginate --output json \
             | jq -c '{Objects: [(.Versions // [])[], (.DeleteMarkers // [])[] | {Key, VersionId}], Quiet: true}')
-        [[ "$(jq '.Objects | length' <<<"$page")" -eq 0 ]] && break
+        PAGE_COUNT=$(jq '.Objects | length' <<<"$page")
+        [[ "$PAGE_COUNT" -eq 0 ]] && break
         # delete-objects exits 0 even when some keys fail; the failures are in .Errors (Quiet mode returns only errors).
         out=$(aws s3api delete-objects --bucket "$b" --delete "$page" --output json)
         if [[ -n "$out" ]] && ! jq -e '(.Errors // []) | length == 0' <<<"$out" >/dev/null; then

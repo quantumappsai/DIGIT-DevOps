@@ -64,8 +64,8 @@ deployment:
   argocd:
     enabled: false                        # true = Argo CD deploys (README: Deploy with Argo CD)
     repoURL: https://github.com/quantumappsai/DIGIT-DevOps.git   # this repo (Argo CD is not used here)
-    revision: main                        # branch Argo CD follows
-    path: .                               # helmfile.yaml.gotmpl is at the repo root
+    revision: dev                         # branch Argo CD follows
+    path: saas-partner-template           # folder with helmfile.yaml.gotmpl in this repo
     sops:
       ageKeySecret: sops-age              # Argo CD decrypts the secrets file with this age key
                                           # (remove sops: for a plain secrets file in a private repo)
