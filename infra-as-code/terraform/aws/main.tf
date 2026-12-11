@@ -130,7 +130,7 @@ resource "aws_s3_bucket_public_access_block" "filestore_bucket_access" {
 }
 
 resource "aws_iam_policy" "filestore_policy" {
-  name        = "${var.cluster_name}-filestore-policy"  # Replace with your desired policy name
+  name        = "${var.cluster_name}-filestore-policy" # Replace with your desired policy name
   description = "Filestore Policy for S3 access"
   policy = jsonencode({
     "Version" = "2012-10-17"
@@ -426,9 +426,9 @@ resource "kubernetes_storage_class" "ebs_csi_encrypted_gp3_storage_class" {
   allow_volume_expansion = true
   volume_binding_mode    = "Immediate"
   parameters = {
-    fsType    = "ext4"
-    encrypted = true
-    type      = "gp3"
+    fsType             = "ext4"
+    encrypted          = true
+    type               = "gp3"
     tagSpecification_1 = "ProjectName=${var.cost_tags["ProjectName"]}"
     tagSpecification_2 = "Environment=${var.cost_tags["Environment"]}"
     tagSpecification_3 = "AppName=${var.cost_tags["AppName"]}"
