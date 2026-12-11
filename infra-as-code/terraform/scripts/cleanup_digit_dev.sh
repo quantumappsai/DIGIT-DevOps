@@ -214,7 +214,7 @@ bucket_exists() {
 
 # empty_bucket <bucket>: deletes every object version and delete marker, 1000 at a time.
 empty_bucket() {
-    local b=$1 page n out PAGE_COUNT
+    local b=$1 page n out page_count
     if ! bucket_exists "$b"; then echo "✅ Bucket ${b} not found"; return 0; fi
     n=$(aws s3api list-object-versions --bucket "$b" --output json | jq '[(.Versions // [])[], (.DeleteMarkers // [])[]] | length')
     echo "   ${b}: ${n} object version(s) / delete marker(s)"
@@ -222,8 +222,8 @@ empty_bucket() {
     while :; do
         page=$(aws s3api list-object-versions --bucket "$b" --max-keys 1000 --no-paginate --output json \
             | jq -c '{Objects: [(.Versions // [])[], (.DeleteMarkers // [])[] | {Key, VersionId}], Quiet: true}')
-        PAGE_COUNT=$(jq '.Objects | length' <<<"$page")
-        [[ "$PAGE_COUNT" -eq 0 ]] && break
+        page_count=$(jq '.Objects | length' <<<"$page")
+        [[ "$page_count" -eq 0 ]] && break
         # delete-objects exits 0 even when some keys fail; the failures are in .Errors (Quiet mode returns only errors).
         out=$(aws s3api delete-objects --bucket "$b" --delete "$page" --output json)
         if [[ -n "$out" ]] && ! jq -e '(.Errors // []) | length == 0' <<<"$out" >/dev/null; then
