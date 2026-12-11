@@ -186,7 +186,8 @@ if $APPLY; then
     [[ "$LEFT" -eq 0 ]] || { echo "❌ ${LEFT} resource(s) still in Terraform state; state storage kept." >&2; exit 1; }
     echo "✅ Terraform state is empty"
 else
-    terraform -chdir="$TF_DIR" plan -destroy -input=false -no-color | grep -E '^Plan:' | sed 's/^/   /' || true
+    # -lock=false: the dry run only reads; it must not write a lock entry to the DynamoDB table.
+    terraform -chdir="$TF_DIR" plan -destroy -lock=false -input=false -no-color | grep -E '^Plan:' | sed 's/^/   /' || true
 fi
 
 # ---------------------------------------------------------------------------------------------

@@ -75,7 +75,7 @@ deployment:
 # ######################################################################################
 
 global:
-  domain: digit.quantumapps.in                   # DNS name pointed at the ingress-nginx load balancer
+  domain: digit.quantumapps.in            # DNS name pointed at the ingress-nginx load balancer
   mode: dev                               # dev = use <chart>.image.tag (pinned below); prod = chart appVersion
   containerRegistry: egovio
   setup: fullsetup
