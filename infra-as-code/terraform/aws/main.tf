@@ -130,7 +130,7 @@ resource "aws_s3_bucket_public_access_block" "filestore_bucket_access" {
 }
 
 resource "aws_iam_policy" "filestore_policy" {
-  name        = "${var.cluster_name}-filestore-policy" # Replace with your desired policy name
+  name        = "${var.cluster_name}-filestore-policy"
   description = "Filestore Policy for S3 access"
   policy = jsonencode({
     "Version" = "2012-10-17"
@@ -305,6 +305,7 @@ module "eks_managed_node_group" {
   labels = {
     Environment = var.cluster_name
   }
+  # cost_tags set here too: provider default_tags do not reach the instances and disks the launch template creates
   tags = merge(var.cost_tags, {
     "KubernetesCluster" = var.cluster_name
     "Name"              = var.cluster_name

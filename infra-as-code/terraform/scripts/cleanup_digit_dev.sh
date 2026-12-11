@@ -4,7 +4,7 @@
 # Removes the whole DIGIT dev trial from the Dev account (401172147355, us-west-2), in this order:
 #   1. DIGIT apps (helmfile destroy: studio -> lpms -> core -> backbone)
 #   2. App disks (every PersistentVolumeClaim outside kube-system; the gp3 class deletes the EBS volume)
-#   3. Wait until the load balancer Kubernetes made is deleted (else terraform destroy fails at the VPC)
+#   3. Wait until the load balancer that Kubernetes created is deleted (else terraform destroy fails at the VPC)
 #   4. DNS record digit.quantumapps.in (only that record, zone quantumapps.in)
 #   5. Files bucket quantumapps-dev-digit-files-401172147355 (all object versions; the bucket has no force_destroy)
 #   6. terraform destroy of infra-as-code/terraform/aws (EKS, nodes, RDS without final snapshot, VPC, IAM, KMS key)
@@ -13,8 +13,10 @@
 #   8. The cluster's entry in ~/.kube/config
 #   9. Leftover check: everything still tagged AppName=digit in us-west-2
 #
-# Dry run unless --apply: shows what it would do and changes nothing in AWS or ~/.kube/config. Every delete names an exact
-# quantumapps-dev-digit-* resource or digit.quantumapps.in; nothing else in the account is touched.
+# Dry run unless --apply: shows what it would do and changes nothing in AWS or ~/.kube/config (read-only checks only).
+# Deletes only: apps and disks inside cluster quantumapps-dev-digit (kube context checked), the record
+# digit.quantumapps.in, the quantumapps-dev-digit-* buckets and lock table, and what is in this Terraform state.
+# Any failed check or read stops the script instead of being treated as "nothing there".
 # Runs from a local terminal (not CloudShell) as qapps_devops_user (profile aws-dev).
 #
 # Needs: aws, jq, kubectl, helm (+ helm-diff, helm-secrets), helmfile, sops, terraform.
@@ -39,7 +41,7 @@ FILES_BUCKET="quantumapps-dev-digit-files-${ACCOUNT}"
 STATE_BUCKET="quantumapps-dev-digit-tf-state-${ACCOUNT}"
 LOCK_TABLE="$STATE_BUCKET"
 ZONE_ID="Z04816891J2YYYADQT0PN"          # quantumapps.in
-HOSTNAME="digit.quantumapps.in."
+DNS_NAME="digit.quantumapps.in."
 KUBE_CONTEXT="arn:aws:eks:${AWS_REGION}:${ACCOUNT}:cluster/${CLUSTER}"
 TF_DIR="infra-as-code/terraform/aws"
 APPS_DIR="saas-partner-template"
@@ -52,18 +54,24 @@ step() { echo; echo "== $* =="; }
 
 # ---------------------------------------------------------------------------------------------
 step "0. Safety checks"
-for t in aws jq kubectl helm helmfile terraform; do
+for t in aws jq kubectl helm helmfile sops terraform; do
     command -v "$t" >/dev/null || { echo "❌ $t not found" >&2; exit 1; }
+done
+for pl in diff secrets; do
+    helm plugin list | awk '{print $1}' | grep -qx "$pl" || { echo "❌ helm plugin ${pl} not installed" >&2; exit 1; }
 done
 WHO=$(aws sts get-caller-identity --query Arn --output text)
 [[ "$WHO" == "$EXPECTED_ARN" ]] || { echo "❌ Running as ${WHO}, expected ${EXPECTED_ARN}" >&2; exit 1; }
 [[ "$AWS_REGION" == us-west-2 ]] || { echo "❌ Region ${AWS_REGION}, expected us-west-2" >&2; exit 1; }
 [[ -f "$DB_PASSWORD_FILE" ]] || { echo "❌ ${DB_PASSWORD_FILE} missing (terraform destroy needs it)" >&2; exit 1; }
 export TF_VAR_db_password; TF_VAR_db_password="$(cat "$DB_PASSWORD_FILE")"
-echo "✅ ${WHO} | ${AWS_REGION} | cluster ${CLUSTER} | $($APPLY && echo APPLY || echo 'DRY RUN')"
+ZONE_NAME=$(aws route53 get-hosted-zone --id "$ZONE_ID" --query HostedZone.Name --output text) || { echo "❌ Cannot read hosted zone ${ZONE_ID}" >&2; exit 1; }
+[[ "$ZONE_NAME" == quantumapps.in. ]] || { echo "❌ Zone ${ZONE_ID} is ${ZONE_NAME}, expected quantumapps.in." >&2; exit 1; }
+echo "✅ ${WHO} | ${AWS_REGION} | cluster ${CLUSTER} | zone ${ZONE_NAME} | $($APPLY && echo APPLY || echo 'DRY RUN')"
 
 CLUSTER_UP=false
-if aws eks describe-cluster --name "$CLUSTER" >/dev/null 2>&1; then
+# Only "ResourceNotFoundException" means the cluster is gone; any other error stops the script.
+if CLUSTER_ERR=$(aws eks describe-cluster --name "$CLUSTER" 2>&1 >/dev/null); then
     CLUSTER_UP=true
     if ! kubectl config get-contexts -o name 2>/dev/null | grep -qx "$KUBE_CONTEXT"; then
         echo "❌ No kubeconfig entry for ${CLUSTER}. Run: aws eks update-kubeconfig --name ${CLUSTER} --region ${AWS_REGION}" >&2; exit 1
@@ -71,27 +79,46 @@ if aws eks describe-cluster --name "$CLUSTER" >/dev/null 2>&1; then
     [[ "$(kubectl config current-context)" == "$KUBE_CONTEXT" ]] || {
         echo "❌ kubectl points at $(kubectl config current-context). Run: kubectl config use-context ${KUBE_CONTEXT}" >&2; exit 1; }
     echo "✅ kubectl context ${KUBE_CONTEXT}"
+elif grep -q ResourceNotFoundException <<<"$CLUSTER_ERR"; then
+    echo "ℹ️  Cluster ${CLUSTER} not found: skipping the in-cluster parts of steps 1-3."
 else
-    echo "ℹ️  Cluster ${CLUSTER} not found: skipping steps 1-3."
+    echo "❌ Cannot check cluster ${CLUSTER}: ${CLUSTER_ERR}" >&2; exit 1
 fi
 
 # ---------------------------------------------------------------------------------------------
 step "1. DIGIT apps (helmfile destroy, reverse order)"
 if $CLUSTER_UP; then
     # A failed read must stop the script, not look like "nothing installed" (that would skip the deletes).
-    RELEASES=$(helm list -A --short) || { echo "❌ helm cannot read the cluster (login or network problem). Nothing deleted; fix access and re-run." >&2; exit 1; }
+    RELEASES=$(helm list -A -a --short) || { echo "❌ helm cannot read the cluster (login or network problem). Nothing deleted; fix access and re-run." >&2; exit 1; }
     if [[ -z "$RELEASES" ]]; then
         echo "✅ No Helm releases installed"
     else
         echo "$RELEASES" | sed 's/^/   installed: /'
         [[ -f "$SOPS_AGE_KEY_FILE" ]] || { echo "❌ age key ${SOPS_AGE_KEY_FILE} missing (helmfile reads the secrets file)" >&2; exit 1; }
         for p in studio lpms core backbone; do
-            (cd "$APPS_DIR" && run helmfile -l "product=${p}" destroy)
+            if $APPLY; then
+                (cd "$APPS_DIR" && helmfile -l "product=${p}" destroy)
+            else
+                # Dry run: a read-only helmfile list proves the labels, environment and secrets file work.
+                LIST=$(cd "$APPS_DIR" && helmfile -l "product=${p}" list) || { echo "❌ helmfile cannot read product ${p}" >&2; exit 1; }
+                echo "   (dry run) helmfile -l product=${p} destroy: $(awk '$1!="NAME" && $4=="true"' <<<"$LIST" | wc -l) release(s)"
+            fi
         done
+        if $APPLY; then
+            LEFT_REL=$(helm list -A -a --short) || { echo "❌ helm cannot read the cluster" >&2; exit 1; }
+            [[ -z "$LEFT_REL" ]] || { echo "❌ Helm releases still installed:" >&2; echo "$LEFT_REL" >&2; exit 1; }
+            echo "✅ All Helm releases removed"
+        fi
     fi
 fi
 
 # ---------------------------------------------------------------------------------------------
+# pv_left: number of PersistentVolumes outside kube-system (fails if kubectl fails).
+pv_left() {
+    local out
+    out=$(kubectl get pv -o jsonpath='{range .items[*]}{.spec.claimRef.namespace}{"\n"}{end}') || return 1
+    grep -v '^kube-system$' <<<"$out" | grep -c . || true
+}
 step "2. App disks (PersistentVolumeClaims outside kube-system)"
 if $CLUSTER_UP; then
     PVC_LIST=$(kubectl get pvc -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name) || { echo "❌ kubectl cannot list disks (PVCs). Fix access and re-run." >&2; exit 1; }
@@ -101,10 +128,11 @@ if $CLUSTER_UP; then
         while read -r ns name; do run kubectl -n "$ns" delete pvc "$name" --wait=true --timeout=5m; done <<<"$PVCS"
         if $APPLY; then
             for _ in $(seq 1 30); do
-                left=$(kubectl get pv --no-headers 2>/dev/null | wc -l)
+                left=$(pv_left) || { echo "❌ kubectl cannot list volumes (PVs)" >&2; exit 1; }
                 [[ "$left" -eq 0 ]] && break; echo "   waiting for ${left} volume(s) to be released..."; sleep 10
             done
-            kubectl get pv --no-headers 2>/dev/null | grep -q . && { echo "❌ PersistentVolumes still present: kubectl get pv" >&2; exit 1; }
+            left=$(pv_left) || { echo "❌ kubectl cannot list volumes (PVs)" >&2; exit 1; }
+            [[ "$left" -eq 0 ]] || { echo "❌ ${left} PersistentVolume(s) still present: kubectl get pv" >&2; exit 1; }
             echo "✅ App disks deleted"
         fi
     fi
@@ -146,11 +174,11 @@ if $APPLY && [[ -n "$LB_ARNS" && "$LB_ARNS" != "None" ]]; then
 fi
 
 # ---------------------------------------------------------------------------------------------
-step "4. DNS record ${HOSTNAME} (zone quantumapps.in only)"
+step "4. DNS record ${DNS_NAME} (zone quantumapps.in only)"
 RECORDS=$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" \
-    --query "ResourceRecordSets[?Name=='${HOSTNAME}']" --output json)
+    --query "ResourceRecordSets[?Name=='${DNS_NAME}']" --output json)
 if [[ "$(jq length <<<"$RECORDS")" -eq 0 ]]; then
-    echo "✅ No record ${HOSTNAME}"
+    echo "✅ No record ${DNS_NAME}"
 else
     jq -r '.[] | "   \(.Name) \(.Type) -> \(.AliasTarget.DNSName // ([.ResourceRecords[]?.Value]|join(",")))"' <<<"$RECORDS"
     BATCH=$(jq -c '{Changes: [ .[] | {Action: "DELETE", ResourceRecordSet: .} ]}' <<<"$RECORDS")
@@ -158,15 +186,23 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------
+# bucket_exists <bucket>: 0 = exists, 1 = not found; any other error stops the script.
+bucket_exists() {
+    local err
+    err=$(aws s3api head-bucket --bucket "$1" 2>&1 >/dev/null) && return 0
+    grep -qE '404|Not Found|NoSuchBucket' <<<"$err" && return 1
+    echo "❌ Cannot check bucket $1: ${err}" >&2; exit 1
+}
+
 # empty_bucket <bucket>: deletes every object version and delete marker, 1000 at a time.
 empty_bucket() {
     local b=$1 page n
-    if ! aws s3api head-bucket --bucket "$b" >/dev/null 2>&1; then echo "✅ Bucket ${b} not found"; return 0; fi
+    if ! bucket_exists "$b"; then echo "✅ Bucket ${b} not found"; return 0; fi
     n=$(aws s3api list-object-versions --bucket "$b" --output json | jq '[(.Versions // [])[], (.DeleteMarkers // [])[]] | length')
     echo "   ${b}: ${n} object version(s) / delete marker(s)"
     $APPLY || { [[ "$n" -eq 0 ]] || echo "   (dry run) would delete all of them"; return 0; }
     while :; do
-        page=$(aws s3api list-object-versions --bucket "$b" --max-items 1000 --output json \
+        page=$(aws s3api list-object-versions --bucket "$b" --max-keys 1000 --no-paginate --output json \
             | jq -c '{Objects: [(.Versions // [])[], (.DeleteMarkers // [])[] | {Key, VersionId}], Quiet: true}')
         [[ "$(jq '.Objects | length' <<<"$page")" -eq 0 ]] && break
         aws s3api delete-objects --bucket "$b" --delete "$page" >/dev/null
@@ -179,21 +215,25 @@ empty_bucket "$FILES_BUCKET"
 
 # ---------------------------------------------------------------------------------------------
 step "6. terraform destroy (${TF_DIR})"
-terraform -chdir="$TF_DIR" init -input=false >/dev/null
-if $APPLY; then
+if ! bucket_exists "$STATE_BUCKET"; then
+    echo "✅ State bucket ${STATE_BUCKET} not found: terraform destroy was already done"
+elif $APPLY; then
+    terraform -chdir="$TF_DIR" init -input=false >/dev/null
     terraform -chdir="$TF_DIR" destroy -input=false -auto-approve
     LEFT=$(terraform -chdir="$TF_DIR" state list | wc -l)
     [[ "$LEFT" -eq 0 ]] || { echo "❌ ${LEFT} resource(s) still in Terraform state; state storage kept." >&2; exit 1; }
     echo "✅ Terraform state is empty"
 else
+    terraform -chdir="$TF_DIR" init -input=false >/dev/null
     # -lock=false: the dry run only reads; it must not write a lock entry to the DynamoDB table.
-    terraform -chdir="$TF_DIR" plan -destroy -lock=false -input=false -no-color | grep -E '^Plan:' | sed 's/^/   /' || true
+    PLAN=$(terraform -chdir="$TF_DIR" plan -destroy -lock=false -input=false -no-color) || { echo "❌ terraform plan failed (see the error above)" >&2; exit 1; }
+    grep -E '^Plan:|No changes' <<<"$PLAN" | sed 's/^/   /' || true
 fi
 
 # ---------------------------------------------------------------------------------------------
 step "7. State storage ${STATE_BUCKET} + lock table"
 empty_bucket "$STATE_BUCKET"
-if aws s3api head-bucket --bucket "$STATE_BUCKET" >/dev/null 2>&1; then run aws s3api delete-bucket --bucket "$STATE_BUCKET"; fi
+if bucket_exists "$STATE_BUCKET"; then run aws s3api delete-bucket --bucket "$STATE_BUCKET"; fi
 if aws dynamodb describe-table --table-name "$LOCK_TABLE" >/dev/null 2>&1; then
     run aws dynamodb delete-table --table-name "$LOCK_TABLE" --query 'TableDescription.TableStatus' --output text
 else

@@ -7,7 +7,7 @@
 #  Passwords and keys go in environments/dev-secrets.yaml (same layout). Never here.
 #  The only other section, deployment:, says what to deploy and from where.
 #
-#  This example: backbone + core + lpms on one cluster with an external PostgreSQL database and
+#  This environment: backbone + core + lpms + studio on one cluster with an external PostgreSQL database and
 #  S3 object storage (AWS shown; other clouds: see the comments at ingress-nginx and filestore).
 #  Deploy: see README.md.
 # =====================================================================================
@@ -63,7 +63,7 @@ deployment:
   # Secret argocd/sops-age). Public repo: the secrets file must be encrypted; private repo: may be plain.
   argocd:
     enabled: false                        # true = Argo CD deploys (README: Deploy with Argo CD)
-    repoURL: https://github.com/quantumappsai/DIGIT-DevOps.git   # your deployment repo
+    repoURL: https://github.com/quantumappsai/DIGIT-DevOps.git   # this repo (Argo CD is not used here)
     revision: main                        # branch Argo CD follows
     path: .                               # helmfile.yaml.gotmpl is at the repo root
     sops:
@@ -247,6 +247,7 @@ kong:
     domain: digit.quantumapps.in
     keycloakBaseUrl: http://keycloak.egov.svc.cluster.local:8080/keycloak
     kongAdminUrl: http://kong-admin.egov.svc.cluster.local:8001
+    # studio is not added: Studio is deployed as delivered by the template (see the PR known gaps)
     namespaces: [egov, lpms]
     # LPMS backends' ingresses go to kong-proxy in their own namespace: an ExternalName
     # to kong-proxy.egov, created by gateway-sync
@@ -390,7 +391,7 @@ license-certificate:
   extraEnv:
     app: |
       - name: MASTER_TENANT_SCHEMA
-        value: "default"        # your master tenant
+        value: "default"                # master tenant
 # UIs. TODO: tenant ids once the tenants exist (empty renders, nothing fails)
 license-admin:
   image: {tag: dev-test-2aaa09a}
