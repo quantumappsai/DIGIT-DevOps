@@ -57,8 +57,9 @@ step "0. Safety checks"
 for t in aws jq kubectl helm helmfile sops terraform; do
     command -v "$t" >/dev/null || { echo "❌ $t not found" >&2; exit 1; }
 done
+PLUGINS=$(helm plugin list) || { echo "❌ helm cannot list its plugins" >&2; exit 1; }
 for pl in diff secrets; do
-    helm plugin list | awk '{print $1}' | grep -qx "$pl" || { echo "❌ helm plugin ${pl} not installed" >&2; exit 1; }
+    awk '{print $1}' <<<"$PLUGINS" | grep -qxF "$pl" || { echo "❌ helm plugin ${pl} not installed" >&2; exit 1; }
 done
 WHO=$(aws sts get-caller-identity --query Arn --output text)
 [[ "$WHO" == "$EXPECTED_ARN" ]] || { echo "❌ Running as ${WHO}, expected ${EXPECTED_ARN}" >&2; exit 1; }
@@ -74,7 +75,7 @@ CLUSTER_UP=false
 if CLUSTER_ERR=$(aws eks describe-cluster --name "$CLUSTER" 2>&1 >/dev/null); then
     CLUSTER_UP=true
     CTXS=$(kubectl config get-contexts -o name) || { echo "❌ kubectl cannot read ~/.kube/config" >&2; exit 1; }
-    if ! grep -qx "$KUBE_CONTEXT" <<<"$CTXS"; then
+    if ! grep -qxF "$KUBE_CONTEXT" <<<"$CTXS"; then
         echo "❌ No kubeconfig entry for ${CLUSTER}. Run: aws eks update-kubeconfig --name ${CLUSTER} --region ${AWS_REGION}" >&2; exit 1
     fi
     [[ "$(kubectl config current-context)" == "$KUBE_CONTEXT" ]] || {
@@ -257,7 +258,7 @@ fi
 # ---------------------------------------------------------------------------------------------
 step "8. ~/.kube/config entry for ${CLUSTER}"
 CTXS=$(kubectl config get-contexts -o name) || { echo "❌ kubectl cannot read ~/.kube/config" >&2; exit 1; }
-if grep -qx "$KUBE_CONTEXT" <<<"$CTXS"; then
+if grep -qxF "$KUBE_CONTEXT" <<<"$CTXS"; then
     run kubectl config delete-context "$KUBE_CONTEXT"
     run kubectl config delete-cluster "$KUBE_CONTEXT"
     run kubectl config delete-user "$KUBE_CONTEXT"
@@ -273,7 +274,7 @@ aws resourcegroupstaggingapi get-resources --tag-filters Key=AppName,Values=digi
 if KMS=$(aws kms describe-key --key-id "alias/eks/${CLUSTER}" --query 'KeyMetadata.KeyState' --output text 2>&1); then
     echo "   KMS key (alias/eks/${CLUSTER}): ${KMS}"
 elif grep -q NotFoundException <<<"$KMS"; then
-    echo "   KMS alias alias/eks/${CLUSTER} is gone; the key itself stays PendingDeletion for 30 days (AWS rule), then AWS deletes it"
+    echo "   KMS alias alias/eks/${CLUSTER} is gone; the key should now be PendingDeletion (30-day AWS waiting period; listed above if still tagged)"
 else
     echo "❌ Cannot check the KMS key: ${KMS}" >&2; exit 1
 fi
