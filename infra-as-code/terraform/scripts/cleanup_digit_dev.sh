@@ -4,7 +4,7 @@
 # Removes the whole DIGIT dev trial from the Dev account (401172147355, us-west-2), in this order:
 #   1. DIGIT apps (helmfile destroy: studio -> lpms -> core -> backbone)
 #   2. App disks (every PersistentVolumeClaim outside kube-system; the gp3 class deletes the EBS volume)
-#   3. Check that no Kubernetes-made load balancer is left
+#   3. Wait until the load balancer Kubernetes made is deleted (else terraform destroy fails at the VPC)
 #   4. DNS record digit.quantumapps.in (only that record, zone quantumapps.in)
 #   5. Files bucket quantumapps-dev-digit-files-401172147355 (all object versions; the bucket has no force_destroy)
 #   6. terraform destroy of infra-as-code/terraform/aws (EKS, nodes, RDS without final snapshot, VPC, IAM, KMS key)
@@ -78,7 +78,8 @@ fi
 # ---------------------------------------------------------------------------------------------
 step "1. DIGIT apps (helmfile destroy, reverse order)"
 if $CLUSTER_UP; then
-    RELEASES=$(helm list -A --short 2>/dev/null || true)
+    # A failed read must stop the script, not look like "nothing installed" (that would skip the deletes).
+    RELEASES=$(helm list -A --short) || { echo "❌ helm cannot read the cluster (login or network problem). Nothing deleted; fix access and re-run." >&2; exit 1; }
     if [[ -z "$RELEASES" ]]; then
         echo "✅ No Helm releases installed"
     else
@@ -93,7 +94,8 @@ fi
 # ---------------------------------------------------------------------------------------------
 step "2. App disks (PersistentVolumeClaims outside kube-system)"
 if $CLUSTER_UP; then
-    PVCS=$(kubectl get pvc -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name 2>/dev/null | awk '$1!="kube-system"' || true)
+    PVC_LIST=$(kubectl get pvc -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name) || { echo "❌ kubectl cannot list disks (PVCs). Fix access and re-run." >&2; exit 1; }
+    PVCS=$(awk '$1!="kube-system"' <<<"$PVC_LIST")
     if [[ -z "$PVCS" ]]; then echo "✅ No PVCs"; else
         echo "$PVCS" | sed 's/^/   /'
         while read -r ns name; do run kubectl -n "$ns" delete pvc "$name" --wait=true --timeout=5m; done <<<"$PVCS"
@@ -111,7 +113,8 @@ fi
 # ---------------------------------------------------------------------------------------------
 step "3. Load balancers made by Kubernetes"
 if $CLUSTER_UP; then
-    LB_SVCS=$(kubectl get svc -A --no-headers 2>/dev/null | awk '$3=="LoadBalancer"{print $1"/"$2}' || true)
+    SVC_LIST=$(kubectl get svc -A --no-headers) || { echo "❌ kubectl cannot list services. Fix access and re-run." >&2; exit 1; }
+    LB_SVCS=$(awk '$3=="LoadBalancer"{print $1"/"$2}' <<<"$SVC_LIST")
     if [[ -n "$LB_SVCS" ]]; then
         echo "$LB_SVCS" | sed 's/^/   still a LoadBalancer service: /'
         $APPLY && { echo "❌ A LoadBalancer service is still there; step 1 did not remove it." >&2; exit 1; }
@@ -122,6 +125,25 @@ fi
 LB_ARNS=$(aws resourcegroupstaggingapi get-resources --resource-type-filters elasticloadbalancing:loadbalancer \
     --tag-filters "Key=kubernetes.io/cluster/${CLUSTER},Values=owned" --query 'ResourceTagMappingList[].ResourceARN' --output text)
 [[ -n "$LB_ARNS" && "$LB_ARNS" != "None" ]] && echo "   load balancer still in AWS (Kubernetes deletes it a minute after its service): ${LB_ARNS}" || echo "✅ No load balancer tagged for ${CLUSTER}"
+# lb_exists <arn>: true while the load balancer is still in AWS (classic ELB, or ALB/NLB).
+lb_exists() {
+    local arn=$1
+    if [[ "${arn#*:loadbalancer/}" == */* ]]; then
+        aws elbv2 describe-load-balancers --load-balancer-arns "$arn" >/dev/null 2>&1
+    else
+        aws elb describe-load-balancers --load-balancer-names "${arn##*/}" >/dev/null 2>&1
+    fi
+}
+if $APPLY && [[ -n "$LB_ARNS" && "$LB_ARNS" != "None" ]]; then
+    for arn in $LB_ARNS; do
+        for _ in $(seq 1 30); do
+            lb_exists "$arn" || break
+            echo "   waiting for ${arn##*/} to be deleted..."; sleep 10
+        done
+        lb_exists "$arn" && { echo "❌ Load balancer ${arn##*/} still exists after 5 minutes; stopping before terraform destroy." >&2; exit 1; }
+        echo "✅ Load balancer ${arn##*/} deleted"
+    done
+fi
 
 # ---------------------------------------------------------------------------------------------
 step "4. DNS record ${HOSTNAME} (zone quantumapps.in only)"
