@@ -73,7 +73,8 @@ CLUSTER_UP=false
 # Only "ResourceNotFoundException" means the cluster is gone; any other error stops the script.
 if CLUSTER_ERR=$(aws eks describe-cluster --name "$CLUSTER" 2>&1 >/dev/null); then
     CLUSTER_UP=true
-    if ! kubectl config get-contexts -o name 2>/dev/null | grep -qx "$KUBE_CONTEXT"; then
+    CTXS=$(kubectl config get-contexts -o name) || { echo "❌ kubectl cannot read ~/.kube/config" >&2; exit 1; }
+    if ! grep -qx "$KUBE_CONTEXT" <<<"$CTXS"; then
         echo "❌ No kubeconfig entry for ${CLUSTER}. Run: aws eks update-kubeconfig --name ${CLUSTER} --region ${AWS_REGION}" >&2; exit 1
     fi
     [[ "$(kubectl config current-context)" == "$KUBE_CONTEXT" ]] || {
@@ -101,7 +102,7 @@ if $CLUSTER_UP; then
             else
                 # Dry run: a read-only helmfile list proves the labels, environment and secrets file work.
                 LIST=$(cd "$APPS_DIR" && helmfile -l "product=${p}" list) || { echo "❌ helmfile cannot read product ${p}" >&2; exit 1; }
-                echo "   (dry run) helmfile -l product=${p} destroy: $(awk '$1!="NAME" && $4=="true"' <<<"$LIST" | wc -l) release(s)"
+                echo "   (dry run) helmfile -l product=${p} destroy: $(awk '$1!="NAME" && $3=="true" && $4=="true"' <<<"$LIST" | wc -l) release(s)"
             fi
         done
         if $APPLY; then
@@ -113,7 +114,7 @@ if $CLUSTER_UP; then
 fi
 
 # ---------------------------------------------------------------------------------------------
-# pv_left: number of PersistentVolumes outside kube-system (fails if kubectl fails).
+# pv_left: number of PersistentVolumes whose claim was outside kube-system (fails if kubectl fails).
 pv_left() {
     local out
     out=$(kubectl get pv -o jsonpath='{range .items[*]}{.spec.claimRef.namespace}{"\n"}{end}') || return 1
@@ -153,14 +154,16 @@ fi
 LB_ARNS=$(aws resourcegroupstaggingapi get-resources --resource-type-filters elasticloadbalancing:loadbalancer \
     --tag-filters "Key=kubernetes.io/cluster/${CLUSTER},Values=owned" --query 'ResourceTagMappingList[].ResourceARN' --output text)
 [[ -n "$LB_ARNS" && "$LB_ARNS" != "None" ]] && echo "   load balancer still in AWS (Kubernetes deletes it a minute after its service): ${LB_ARNS}" || echo "✅ No load balancer tagged for ${CLUSTER}"
-# lb_exists <arn>: true while the load balancer is still in AWS (classic ELB, or ALB/NLB).
+# lb_exists <arn>: 0 = still in AWS, 1 = deleted (classic ELB, or ALB/NLB); any other error stops the script.
 lb_exists() {
-    local arn=$1
+    local arn=$1 err
     if [[ "${arn#*:loadbalancer/}" == */* ]]; then
-        aws elbv2 describe-load-balancers --load-balancer-arns "$arn" >/dev/null 2>&1
+        err=$(aws elbv2 describe-load-balancers --load-balancer-arns "$arn" 2>&1 >/dev/null) && return 0
     else
-        aws elb describe-load-balancers --load-balancer-names "${arn##*/}" >/dev/null 2>&1
+        err=$(aws elb describe-load-balancers --load-balancer-names "${arn##*/}" 2>&1 >/dev/null) && return 0
     fi
+    grep -qE 'LoadBalancerNotFound|AccessPointNotFound' <<<"$err" && return 1
+    echo "❌ Cannot check load balancer ${arn##*/}: ${err}" >&2; exit 1
 }
 if $APPLY && [[ -n "$LB_ARNS" && "$LB_ARNS" != "None" ]]; then
     for arn in $LB_ARNS; do
@@ -196,7 +199,7 @@ bucket_exists() {
 
 # empty_bucket <bucket>: deletes every object version and delete marker, 1000 at a time.
 empty_bucket() {
-    local b=$1 page n
+    local b=$1 page n out
     if ! bucket_exists "$b"; then echo "✅ Bucket ${b} not found"; return 0; fi
     n=$(aws s3api list-object-versions --bucket "$b" --output json | jq '[(.Versions // [])[], (.DeleteMarkers // [])[]] | length')
     echo "   ${b}: ${n} object version(s) / delete marker(s)"
@@ -205,7 +208,11 @@ empty_bucket() {
         page=$(aws s3api list-object-versions --bucket "$b" --max-keys 1000 --no-paginate --output json \
             | jq -c '{Objects: [(.Versions // [])[], (.DeleteMarkers // [])[] | {Key, VersionId}], Quiet: true}')
         [[ "$(jq '.Objects | length' <<<"$page")" -eq 0 ]] && break
-        aws s3api delete-objects --bucket "$b" --delete "$page" >/dev/null
+        # delete-objects exits 0 even when some keys fail; the failures are in .Errors (Quiet mode returns only errors).
+        out=$(aws s3api delete-objects --bucket "$b" --delete "$page" --output json)
+        if [[ -n "$out" ]] && ! jq -e '(.Errors // []) | length == 0' <<<"$out" >/dev/null; then
+            echo "❌ Some objects in ${b} could not be deleted: $(jq -c '.Errors' <<<"$out")" >&2; exit 1
+        fi
     done
     echo "✅ ${b} emptied"
 }
@@ -216,7 +223,7 @@ empty_bucket "$FILES_BUCKET"
 # ---------------------------------------------------------------------------------------------
 step "6. terraform destroy (${TF_DIR})"
 if ! bucket_exists "$STATE_BUCKET"; then
-    echo "✅ State bucket ${STATE_BUCKET} not found: terraform destroy was already done"
+    echo "ℹ️  State bucket ${STATE_BUCKET} not found: skipping terraform destroy (this script deletes it only after a successful destroy; step 9 lists anything left)"
 elif $APPLY; then
     terraform -chdir="$TF_DIR" init -input=false >/dev/null
     terraform -chdir="$TF_DIR" destroy -input=false -auto-approve
@@ -234,7 +241,14 @@ fi
 step "7. State storage ${STATE_BUCKET} + lock table"
 empty_bucket "$STATE_BUCKET"
 if bucket_exists "$STATE_BUCKET"; then run aws s3api delete-bucket --bucket "$STATE_BUCKET"; fi
-if aws dynamodb describe-table --table-name "$LOCK_TABLE" >/dev/null 2>&1; then
+# table_exists <name>: 0 = exists, 1 = not found; any other error stops the script.
+table_exists() {
+    local err
+    err=$(aws dynamodb describe-table --table-name "$1" 2>&1 >/dev/null) && return 0
+    grep -q ResourceNotFoundException <<<"$err" && return 1
+    echo "❌ Cannot check table $1: ${err}" >&2; exit 1
+}
+if table_exists "$LOCK_TABLE"; then
     run aws dynamodb delete-table --table-name "$LOCK_TABLE" --query 'TableDescription.TableStatus' --output text
 else
     echo "✅ Table ${LOCK_TABLE} not found"
@@ -242,7 +256,8 @@ fi
 
 # ---------------------------------------------------------------------------------------------
 step "8. ~/.kube/config entry for ${CLUSTER}"
-if kubectl config get-contexts -o name 2>/dev/null | grep -qx "$KUBE_CONTEXT"; then
+CTXS=$(kubectl config get-contexts -o name) || { echo "❌ kubectl cannot read ~/.kube/config" >&2; exit 1; }
+if grep -qx "$KUBE_CONTEXT" <<<"$CTXS"; then
     run kubectl config delete-context "$KUBE_CONTEXT"
     run kubectl config delete-cluster "$KUBE_CONTEXT"
     run kubectl config delete-user "$KUBE_CONTEXT"
@@ -255,8 +270,13 @@ step "9. Leftover check (AppName=digit, ${AWS_REGION})"
 $APPLY && sleep 30   # tag index catches up with the deletes
 aws resourcegroupstaggingapi get-resources --tag-filters Key=AppName,Values=digit \
     --query 'ResourceTagMappingList[].ResourceARN' --output text | tr '\t' '\n' | sed '/^$/d;s/^/   /'
-KMS=$(aws kms describe-key --key-id "alias/eks/${CLUSTER}" --query 'KeyMetadata.KeyState' --output text 2>/dev/null || echo "gone")
-echo "   KMS key alias/eks/${CLUSTER}: ${KMS} (PendingDeletion or gone is expected: AWS waits 30 days)"
+if KMS=$(aws kms describe-key --key-id "alias/eks/${CLUSTER}" --query 'KeyMetadata.KeyState' --output text 2>&1); then
+    echo "   KMS key (alias/eks/${CLUSTER}): ${KMS}"
+elif grep -q NotFoundException <<<"$KMS"; then
+    echo "   KMS alias alias/eks/${CLUSTER} is gone; the key itself stays PendingDeletion for 30 days (AWS rule), then AWS deletes it"
+else
+    echo "❌ Cannot check the KMS key: ${KMS}" >&2; exit 1
+fi
 aws logs describe-log-groups --log-group-name-prefix "/aws/eks/${CLUSTER}/" --query 'logGroups[].logGroupName' --output text | sed '/^$/d;s/^/   log group still there: /'
 if $APPLY; then echo; echo "✅ Cleanup finished. Anything listed in step 9 other than the KMS key needs a look."
 else echo; echo "Dry run: nothing changed. Re-run with --apply."; fi

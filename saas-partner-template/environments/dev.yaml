@@ -4,7 +4,7 @@
 #  Same layout as the existing DIGIT env files: global + one block per service, each block =
 #  that chart's Helm values (values.yaml overrides); <service>.enabled: false = not deployed,
 #  <service>.chart-version = another chart version than the product release.
-#  Passwords and keys go in environments/dev-secrets.yaml (same layout). Never here.
+#  Passwords and keys go in environments/dev-secrets.yaml (same layout, kept out of this public repo). Never here.
 #  The only other section, deployment:, says what to deploy and from where.
 #
 #  This environment: backbone + core + lpms + studio on one cluster with an external PostgreSQL database and
@@ -160,7 +160,7 @@ cluster-configs:
 cert-manager:
   clusterIssuer:
     prod:  {acme: {email: Rajesh.Kumar@quantumapps.ai}}    # Let's Encrypt notices
-    # stage: {acme: {email: Rajesh.Kumar@quantumapps.ai}}
+    # stage: {acme: {email: <email>}}
 
 ingress-nginx:
   controller:
@@ -247,7 +247,7 @@ kong:
     domain: digit.quantumapps.in
     keycloakBaseUrl: http://keycloak.egov.svc.cluster.local:8080/keycloak
     kongAdminUrl: http://kong-admin.egov.svc.cluster.local:8001
-    # studio is not added: Studio is deployed as delivered by the template (see the PR known gaps)
+    # studio not added on purpose: Studio routing through Kong is a known gap of this trial (see the PR description)
     namespaces: [egov, lpms]
     # LPMS backends' ingresses go to kong-proxy in their own namespace: an ExternalName
     # to kong-proxy.egov, created by gateway-sync
