@@ -1,13 +1,13 @@
 # =====================================================================================
-#  Example DIGIT SaaS environment. Copy to environments/<your-env>.yaml and replace every <...>.
+#  DIGIT dev trial environment (QuantumApps), made from example.yaml.
 #
 #  Same layout as the existing DIGIT env files: global + one block per service, each block =
 #  that chart's Helm values (values.yaml overrides); <service>.enabled: false = not deployed,
 #  <service>.chart-version = another chart version than the product release.
-#  Passwords and keys go in environments/<your-env>-secrets.yaml (same layout). Never here.
+#  Passwords and keys go in environments/dev-secrets.yaml (same layout, kept out of this public repo). Never here.
 #  The only other section, deployment:, says what to deploy and from where.
 #
-#  This example: backbone + core + lpms on one cluster with an external PostgreSQL database and
+#  This environment: backbone + core + lpms + studio on one cluster with an external PostgreSQL database and
 #  S3 object storage (AWS shown; other clouds: see the comments at ingress-nginx and filestore).
 #  Deploy: see README.md.
 # =====================================================================================
@@ -63,9 +63,9 @@ deployment:
   # Secret argocd/sops-age). Public repo: the secrets file must be encrypted; private repo: may be plain.
   argocd:
     enabled: false                        # true = Argo CD deploys (README: Deploy with Argo CD)
-    repoURL: https://github.com/<org>/<repo>.git   # your deployment repo
-    revision: main                        # branch Argo CD follows
-    path: .                               # helmfile.yaml.gotmpl is at the repo root
+    repoURL: https://github.com/quantumappsai/DIGIT-DevOps.git   # this repo (Argo CD is not used here)
+    revision: dev                         # branch Argo CD follows
+    path: saas-partner-template           # folder with helmfile.yaml.gotmpl in this repo
     sops:
       ageKeySecret: sops-age              # Argo CD decrypts the secrets file with this age key
                                           # (remove sops: for a plain secrets file in a private repo)
@@ -75,7 +75,7 @@ deployment:
 # ######################################################################################
 
 global:
-  domain: <your-domain>                   # DNS name pointed at the ingress-nginx load balancer
+  domain: digit.quantumapps.in            # DNS name pointed at the ingress-nginx load balancer
   mode: dev                               # dev = use <chart>.image.tag (pinned below); prod = chart appVersion
   containerRegistry: egovio
   setup: fullsetup
@@ -91,27 +91,27 @@ cluster-configs:
   configmaps:
     egov-config:
       data:
-        db-host: <db-host>
-        db-name: <db-name>
+        db-host: quantumapps-dev-digit-db.cl606uico668.us-west-2.rds.amazonaws.com
+        db-name: digitdevdb
         db-port: "5432"
         db-ssl-mode: require
-        db-url: jdbc:postgresql://<db-host>:5432/<db-name>
+        db-url: jdbc:postgresql://quantumapps-dev-digit-db.cl606uico668.us-west-2.rds.amazonaws.com:5432/digitdevdb
         # ~20 services share one small RDS instance: small pools, wait longer for a connection
         db-pool-max-size: "5"
         db-pool-min-idle: "1"
         db-pool-connection-timeout-ms: "30000"
-        egov-services-fqdn-name: https://<your-domain>/
+        egov-services-fqdn-name: https://digit.quantumapps.in/
         flyway-locations: filesystem:/flyway/sql
         kafka-brokers: kafka-kraft-controller-headless.backbone:9092
         keycloak-base-url: http://keycloak.egov.svc.cluster.local:8080/keycloak
-        keycloak-db-url: jdbc:postgresql://<db-host>:5432/keycloak
+        keycloak-db-url: jdbc:postgresql://quantumapps-dev-digit-db.cl606uico668.us-west-2.rds.amazonaws.com:5432/keycloak
         redis-address: valkey.backbone:6379
         redis-host: valkey.backbone
         redis-port: "6379"
         # LPMS UIs proxy their API calls to Kong (appType react: API_PROXY_TARGET)
         gateway-proxy-target: http://kong-proxy.egov:8000
     egov-service-host:
-      namespace: [egov, lpms]               # LPMS backends call the core services by these
+      namespace: [egov, lpms, studio]       # LPMS and Studio backends call the core services by these (studio added: QuantumApps dev trial)
       data:
         account: http://account.egov:8080/
         account-java: http://account.egov:8080/
@@ -159,7 +159,7 @@ cluster-configs:
 
 cert-manager:
   clusterIssuer:
-    prod:  {acme: {email: <email>}}    # TODO: a real mailbox (Let's Encrypt notices)
+    prod:  {acme: {email: Rajesh.Kumar@quantumapps.ai}}    # Let's Encrypt notices
     # stage: {acme: {email: <email>}}
 
 ingress-nginx:
@@ -191,7 +191,7 @@ seaweedfs:
 # registers vault-approle - no manual step. Seal (pick one):
 #   test (here): nothing = Shamir; the unseal key is kept in Secret openbao/openbao-init
 #   AWS prod:    seal: |
-#                  seal "awskms" { region = "<region>"  kms_key_id = "alias/..." }
+#                  seal "awskms" { region = "us-west-2"  kms_key_id = "alias/..." }
 #                + serviceAccount.annotations: {eks.amazonaws.com/role-arn: <IRSA role with KMS access>}
 #   SDC/on-prem: staticSeal: {secretName: openbao-static-key}  (+ secrets file openbao-static-key)
 # After the first deploy copy Secret openbao/openbao-init (root token + key) to the password manager.
@@ -212,15 +212,15 @@ kibana: {}
 # pgadmin: {enabled: false}         # example: drop a backbone service
 
 pgadmin:
-  dbUrl: <db-host>
+  dbUrl: quantumapps-dev-digit-db.cl606uico668.us-west-2.rds.amazonaws.com
   dbPort: "5432"
-  environment: <your-env>
-  db-admin-username: <db-user>
-  db-read-username: <db-user>
-  maintenance-db-name: <db-name>
+  environment: dev
+  db-admin-username: digitdevuser
+  db-read-username: digitdevuser
+  maintenance-db-name: digitdevdb
   persistence:
     enabled: true
-    storageClassName: ""              # cluster default StorageClass
+    storageClassName: gp3             # QuantumApps dev trial: "" means no class in Kubernetes (PVC stayed Pending); gp3 is our cluster default
     dataDirSize: 2Gi
   ingress:
     additionalAnnotations: |
@@ -233,7 +233,7 @@ pgadmin:
 keycloak:
   dbInit:
     adminSecret: {key: password}
-    adminUser: <db-user>
+    adminUser: digitdevuser
   ingress: &tls
     additionalAnnotations: |
       cert-manager.io/cluster-issuer: letsencrypt-prod
@@ -244,9 +244,10 @@ kong:
     pg_ssl_verify: "off"
   gatewaySync:
     enabled: true
-    domain: <your-domain>
+    domain: digit.quantumapps.in
     keycloakBaseUrl: http://keycloak.egov.svc.cluster.local:8080/keycloak
     kongAdminUrl: http://kong-admin.egov.svc.cluster.local:8001
+    # studio not added on purpose: Studio routing through Kong is a known gap of this trial (see the PR description)
     namespaces: [egov, lpms]
     # LPMS backends' ingresses go to kong-proxy in their own namespace: an ExternalName
     # to kong-proxy.egov, created by gateway-sync
@@ -300,8 +301,8 @@ url-shortener: *svc
 
 employee-onboarding:
   # chart defaults point at an in-cluster postgres.egov / keycloak namespace
-  db-host: <db-host>
-  db-name: <db-name>
+  db-host: quantumapps-dev-digit-db.cl606uico668.us-west-2.rds.amazonaws.com
+  db-name: digitdevdb
   db-ssl-mode: require
   keycloak-base-url: http://keycloak.egov.svc.cluster.local:8080/keycloak/
   ingress: *tls
@@ -312,12 +313,12 @@ localization-management:
 filestore:
   <<: *svc
   # Object storage (S3 API); keys = the minio Secret in the secrets file.
-  #   AWS S3 (shown):  s3-endpoint s3.<region>.amazonaws.com, s3-use-ssl "true"
+  #   AWS S3 (shown):  s3-endpoint s3.us-west-2.amazonaws.com, s3-use-ssl "true"
   #   GCP:             s3-endpoint storage.googleapis.com, s3-region auto (HMAC keys)
   #   Azure / on-prem: no S3 API - remove these four lines and set backbone seaweedfs.enabled: true
-  s3-bucket: <bucket>
-  s3-region: <region>
-  s3-endpoint: s3.<region>.amazonaws.com
+  s3-bucket: quantumapps-dev-digit-files-401172147355
+  s3-region: us-west-2
+  s3-endpoint: s3.us-west-2.amazonaws.com
   s3-use-ssl: "true"
 
 otp:
@@ -390,7 +391,7 @@ license-certificate:
   extraEnv:
     app: |
       - name: MASTER_TENANT_SCHEMA
-        value: "<master-tenant>"        # your master tenant
+        value: "default"                # master tenant
 # UIs. TODO: tenant ids once the tenants exist (empty renders, nothing fails)
 license-admin:
   image: {tag: dev-test-2aaa09a}
@@ -415,6 +416,38 @@ license-validator:
 # - telemetry-dashboard: eGov's partner-onboarding dashboard (PostHog), not needed here.
 metabase: {enabled: false}
 telemetry-dashboard: {enabled: false}
+
+# ######################################################################################
+#  STUDIO  (product studio, namespace studio)  - added for the QuantumApps dev trial
+# ######################################################################################
+
+# The chart default for the DB migration image is :latest, which eGov never published for
+# these images. Pin each migration image to the same tag as the service's own image (its
+# chart appVersion), as the LPMS block above does.
+public-service:
+  initContainers:
+    dbMigration:
+      image: {tag: studio-digit3-migration-45a5551}
+public-service-init:
+  initContainers:
+    dbMigration:
+      image: {tag: studio-digit3-migration-884d1d0}
+studio-hrms:
+  initContainers:
+    dbMigration:
+      image: {tag: develop-df51598}
+studio-individual:
+  initContainers:
+    dbMigration:
+      image: {tag: studio-dynamic-dashboard-backend-f283291}
+studio-pdf-helper-service:
+  initContainers:
+    dbMigration:
+      image: {tag: java-migration-5bd1009}
+studio-service-request:
+  initContainers:
+    dbMigration:
+      image: {tag: studio-dynamic-dashboard-backend-44ee338}
 
 # ######################################################################################
 #  OWN SERVICES  (deployment.services)
