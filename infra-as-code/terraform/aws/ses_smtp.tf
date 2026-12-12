@@ -28,35 +28,3 @@ resource "aws_iam_user_policy" "ses_smtp_send" {
     }]
   })
 }
-
-import {
-  to = aws_iam_user.ses_smtp
-  id = "quantumapps-dev-digit-ses-smtp"
-}
-
-import {
-  to = aws_iam_user_policy.ses_smtp_send
-  id = "quantumapps-dev-digit-ses-smtp:digit-dev-ses-send"
-}
-
-# qapps_admin_user (the aws-dev profile) as cluster admin, next to the creator entry for qapps_devops_user
-import {
-  to = module.eks.aws_eks_access_entry.this["qapps_admin_user"]
-  id = "quantumapps-dev-digit:arn:aws:iam::401172147355:user/qapps_admin_user"
-}
-
-import {
-  to = module.eks.aws_eks_access_policy_association.this["qapps_admin_user_cluster_admin"]
-  id = "quantumapps-dev-digit#arn:aws:iam::401172147355:user/qapps_admin_user#arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
-}
-
-# the qapps_devops_user entry was the module's cluster_creator entry; now pinned in access_entries
-moved {
-  from = module.eks.aws_eks_access_entry.this["cluster_creator"]
-  to   = module.eks.aws_eks_access_entry.this["qapps_devops_user"]
-}
-
-moved {
-  from = module.eks.aws_eks_access_policy_association.this["cluster_creator_admin"]
-  to   = module.eks.aws_eks_access_policy_association.this["qapps_devops_user_cluster_admin"]
-}
