@@ -140,7 +140,7 @@ if $CLUSTER_UP; then
     PVCS=$(awk '$1!="kube-system"' <<<"$PVC_LIST")
     if [[ -z "$PVCS" ]]; then echo "✅ No PVCs"; else
         echo "$PVCS" | sed 's/^/   /'
-        while read -r ns name; do run kubectl -n "$ns" delete pvc "$name" --wait=true --timeout=5m; done <<<"$PVCS"
+        while read -r ns name; do run kubectl -n "$ns" delete pvc "$name" --ignore-not-found --wait=true --timeout=5m; done <<<"$PVCS"
         if $APPLY; then
             for _ in $(seq 1 30); do
                 left=$(pv_left) || { echo "❌ kubectl cannot list volumes (PVs)" >&2; exit 1; }
