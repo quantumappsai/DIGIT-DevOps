@@ -21,9 +21,10 @@
 # Any failed check or read stops the script instead of being treated as "nothing there".
 # Runs from a local terminal (not CloudShell) as qapps_devops_user (profile aws-dev).
 #
-# Needs: aws, jq, kubectl, helm (+ helm-diff, helm-secrets), helmfile, sops, terraform.
-# Needs the files kept outside the repo: ~/digit-secrets/db_password, and the age key in
-# SOPS_AGE_KEY_FILE (default ~/digit-secrets/age-dev.txt) so helmfile can read the secrets file.
+# Needs: aws, jq, kubectl, helm (+ helm-diff, helm-secrets), helmfile, terraform.
+# Secrets come from AWS Secrets Manager, which this script does not delete: the database password from
+# digit_dev_db_secret (for terraform destroy), and the Helm secrets from digit_dev_app_secret, written to
+# saas-partner-template/environments/dev-secrets.yaml (gitignored, mode 600) for helmfile and removed on exit.
 #
 #   ./infra-as-code/terraform/scripts/cleanup_digit_dev.sh dev            # dry run
 #   ./infra-as-code/terraform/scripts/cleanup_digit_dev.sh dev --apply    # delete
@@ -45,11 +46,13 @@ STATE_BUCKET="quantumapps-dev-digit-tf-state-${ACCOUNT}"
 LOCK_TABLE="$STATE_BUCKET"
 ZONE_ID="Z04816891J2YYYADQT0PN"          # quantumapps.in
 DNS_NAME="digit.quantumapps.in."
-KUBE_CONTEXT="arn:aws:eks:${AWS_REGION}:${ACCOUNT}:cluster/${CLUSTER}"
+CLUSTER_ARN="arn:aws:eks:${AWS_REGION}:${ACCOUNT}:cluster/${CLUSTER}"
+KUBE_CONTEXT="$CLUSTER_ARN"   # or the alias ${CLUSTER} (aws eks update-kubeconfig --alias); picked below
 TF_DIR="infra-as-code/terraform/aws"
 APPS_DIR="saas-partner-template"
-DB_PASSWORD_FILE="${HOME}/digit-secrets/db_password"
-export SOPS_AGE_KEY_FILE="${SOPS_AGE_KEY_FILE:-${HOME}/digit-secrets/age-dev.txt}"
+DB_SECRET="digit_dev_db_secret"
+APP_SECRET="digit_dev_app_secret"
+SECRETS_FILE="${APPS_DIR}/environments/dev-secrets.yaml"
 export DIGIT_ENV="$ENV_NAME"
 
 run() { if $APPLY; then "$@"; else echo "   (dry run) $*"; fi; }
@@ -67,8 +70,10 @@ done
 WHO=$(aws sts get-caller-identity --query Arn --output text)
 [[ "$WHO" == "$EXPECTED_ARN" ]] || { echo "❌ Running as ${WHO}, expected ${EXPECTED_ARN}" >&2; exit 1; }
 [[ "$AWS_REGION" == us-west-2 ]] || { echo "❌ Region ${AWS_REGION}, expected us-west-2" >&2; exit 1; }
-[[ -f "$DB_PASSWORD_FILE" ]] || { echo "❌ ${DB_PASSWORD_FILE} missing (terraform destroy needs it)" >&2; exit 1; }
-export TF_VAR_db_password; TF_VAR_db_password="$(cat "$DB_PASSWORD_FILE")"
+export TF_VAR_db_password
+TF_VAR_db_password="$(aws secretsmanager get-secret-value --secret-id "$DB_SECRET" --query SecretString --output text | jq -r .password)" \
+    || { echo "❌ Cannot read ${DB_SECRET} from Secrets Manager (terraform destroy needs the database password)" >&2; exit 1; }
+[[ -n "$TF_VAR_db_password" && "$TF_VAR_db_password" != null ]] || { echo "❌ ${DB_SECRET} has no password" >&2; exit 1; }
 ZONE_NAME=$(aws route53 get-hosted-zone --id "$ZONE_ID" --query HostedZone.Name --output text) || { echo "❌ Cannot read hosted zone ${ZONE_ID}" >&2; exit 1; }
 [[ "$ZONE_NAME" == quantumapps.in. ]] || { echo "❌ Zone ${ZONE_ID} is ${ZONE_NAME}, expected quantumapps.in." >&2; exit 1; }
 echo "✅ ${WHO} | ${AWS_REGION} | cluster ${CLUSTER} | zone ${ZONE_NAME} | $($APPLY && echo APPLY || echo 'DRY RUN')"
@@ -78,6 +83,7 @@ CLUSTER_UP=false
 if CLUSTER_ERR=$(aws eks describe-cluster --name "$CLUSTER" 2>&1 >/dev/null); then
     CLUSTER_UP=true
     CTXS=$(kubectl config get-contexts -o name) || { echo "❌ kubectl cannot read ~/.kube/config" >&2; exit 1; }
+    grep -qxF "$KUBE_CONTEXT" <<<"$CTXS" || ! grep -qxF "$CLUSTER" <<<"$CTXS" || KUBE_CONTEXT="$CLUSTER"
     if ! grep -qxF "$KUBE_CONTEXT" <<<"$CTXS"; then
         echo "❌ No kubeconfig entry for ${CLUSTER}. Run: aws eks update-kubeconfig --name ${CLUSTER} --region ${AWS_REGION}" >&2; exit 1
     fi
@@ -99,7 +105,10 @@ if $CLUSTER_UP; then
         echo "✅ No Helm releases installed"
     else
         echo "$RELEASES" | sed 's/^/   installed: /'
-        [[ -f "$SOPS_AGE_KEY_FILE" ]] || { echo "❌ age key ${SOPS_AGE_KEY_FILE} missing (helmfile reads the secrets file)" >&2; exit 1; }
+        git check-ignore -q "$SECRETS_FILE" || { echo "❌ ${SECRETS_FILE} is not gitignored; not writing secrets there" >&2; exit 1; }
+        ( umask 077; aws secretsmanager get-secret-value --secret-id "$APP_SECRET" --query SecretString --output text > "$SECRETS_FILE" ) \
+            || { rm -f "$SECRETS_FILE"; echo "❌ Cannot read ${APP_SECRET} from Secrets Manager (helmfile needs the secrets file)" >&2; exit 1; }
+        trap 'rm -f "$SECRETS_FILE"' EXIT
         for p in studio lpms core backbone; do
             if $APPLY; then
                 (cd "$APPS_DIR" && helmfile -l "product=${p}" destroy)
@@ -296,19 +305,25 @@ fi
 # ---------------------------------------------------------------------------------------------
 step "8. ~/.kube/config entry for ${CLUSTER}"
 CTXS=$(kubectl config get-contexts -o name) || { echo "❌ kubectl cannot read ~/.kube/config" >&2; exit 1; }
-if grep -qxF "$KUBE_CONTEXT" <<<"$CTXS"; then
-    run kubectl config delete-context "$KUBE_CONTEXT"
-    run kubectl config delete-cluster "$KUBE_CONTEXT"
-    run kubectl config delete-user "$KUBE_CONTEXT"
-else
-    echo "✅ No kubeconfig entry"
-fi
+# update-kubeconfig names the cluster and user entries by ARN, and the context by ARN or by --alias.
+FOUND=false
+for ctx in "$CLUSTER_ARN" "$CLUSTER"; do
+    grep -qxF "$ctx" <<<"$CTXS" && { FOUND=true; run kubectl config delete-context "$ctx"; }
+done
+CLUSTERS=$(kubectl config get-clusters) || { echo "❌ kubectl cannot read ~/.kube/config" >&2; exit 1; }
+grep -qxF "$CLUSTER_ARN" <<<"$CLUSTERS" && { FOUND=true; run kubectl config delete-cluster "$CLUSTER_ARN"; }
+USERS=$(kubectl config get-users) || { echo "❌ kubectl cannot read ~/.kube/config" >&2; exit 1; }
+grep -qxF "$CLUSTER_ARN" <<<"$USERS" && { FOUND=true; run kubectl config delete-user "$CLUSTER_ARN"; }
+$FOUND || echo "✅ No kubeconfig entry"
 
 # ---------------------------------------------------------------------------------------------
 step "9. Leftover check (AppName=digit, ${AWS_REGION})"
 $APPLY && sleep 30   # tag index catches up with the deletes
+# The two Secrets Manager secrets stay on purpose: the next rebuild reads them.
 aws resourcegroupstaggingapi get-resources --tag-filters Key=AppName,Values=digit \
-    --query 'ResourceTagMappingList[].ResourceARN' --output text | tr '\t' '\n' | sed '/^$/d;s/^/   /'
+    --query 'ResourceTagMappingList[].ResourceARN' --output text | tr '\t' '\n' | sed '/^$/d' \
+    | grep -v ":secret:${DB_SECRET}-\|:secret:${APP_SECRET}-" | sed 's/^/   /' || true
+echo "   kept for the next rebuild: Secrets Manager ${DB_SECRET}, ${APP_SECRET}"
 if KMS=$(aws kms describe-key --key-id "alias/eks/${CLUSTER}" --query 'KeyMetadata.KeyState' --output text 2>&1); then
     echo "   KMS key (alias/eks/${CLUSTER}): ${KMS}"
 elif grep -q NotFoundException <<<"$KMS"; then

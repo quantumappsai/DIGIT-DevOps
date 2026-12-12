@@ -1,5 +1,5 @@
 #!/bin/bash
-# infra-as-code/terraform/scripts/ses_smtp_credentials.sh dev [--rotate] [--out <file>] [--apply]
+# infra-as-code/terraform/scripts/ses_smtp_credentials.sh dev [--rotate] [--apply]
 #
 # SES SMTP credentials for the DIGIT dev trial. Terraform (ses_smtp.tf) makes IAM user
 # quantumapps-dev-digit-ses-smtp and its send-only policy, but not its access key, so the key never
@@ -11,31 +11,27 @@
 #      makes a new access key, works out its SES SMTP password (AWS's SigV4 derivation for SES,
 #      version 4), writes both into the Secret, restarts account, notification and notify (they read
 #      the Secret only at start), and with --rotate deletes the old keys afterwards.
-#   4. --out <file>: writes the egov-notification-mail block for environments/dev-secrets.yaml to <file>
-#      (mode 600), from the Secret as it then stands. Copy it into dev-secrets.yaml with
-#      `helm secrets edit` on the machine that has the age key, then delete <file>. Without this,
-#      the next helmfile apply puts not-configured back.
+#   4. Secrets Manager digit_dev_app_secret (the Helm secrets helmfile reads as dev-secrets.yaml): its
+#      egov-notification-mail entry set to the Secret's values, so the next helmfile apply keeps them.
 #
-# Dry run unless --apply: reads and reports, changes nothing (--out is written in a dry run too,
-# when the Secret is in place). Any failed check stops the script.
+# Dry run unless --apply: reads and reports, changes nothing. Any failed check stops the script.
 # Key, password and Secret values are never printed; key ids are shown as their first 8 characters.
 #
 # Needs: aws, kubectl, jq, python3.
 #
 #   ./infra-as-code/terraform/scripts/ses_smtp_credentials.sh dev
-#   ./infra-as-code/terraform/scripts/ses_smtp_credentials.sh dev --apply --out ~/digit-mail-secret.yaml
+#   ./infra-as-code/terraform/scripts/ses_smtp_credentials.sh dev --apply
 set -euo pipefail
 
 export AWS_PROFILE="${AWS_PROFILE:-aws-dev}" AWS_REGION="${AWS_REGION:-us-west-2}" AWS_PAGER=""
 
-usage() { echo "usage: $0 dev [--rotate] [--out <file>] [--apply]" >&2; exit 1; }
+usage() { echo "usage: $0 dev [--rotate] [--apply]" >&2; exit 1; }
 [[ "${1:-}" == dev ]] || usage; shift
-APPLY=false; ROTATE=false; OUT=""
+APPLY=false; ROTATE=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --apply) APPLY=true ;;
         --rotate) ROTATE=true ;;
-        --out) OUT="${2:-}"; [[ -n "$OUT" ]] || usage; shift ;;
         *) usage ;;
     esac
     shift
@@ -46,6 +42,7 @@ CLUSTER="quantumapps-dev-digit"
 SES_USER="${CLUSTER}-ses-smtp"
 NS="egov"; SECRET="egov-notification-mail"
 CONSUMERS="account notification notify"
+APP_SECRET="digit_dev_app_secret"
 
 run() { if $APPLY; then "$@"; else echo "   (dry run) $*"; fi; }
 step() { echo; echo "== $* =="; }
@@ -143,16 +140,21 @@ sys.stdout.write(base64.b64encode(bytes([0x04]) + sig).decode())
 fi
 
 # ---------------------------------------------------------------------------------------------
-step "4. Block for environments/dev-secrets.yaml"
-if [[ -z "$OUT" ]]; then
-    echo "   --out <file> writes it (mode 600); dev-secrets.yaml needs it before the next helmfile apply"
-elif ! $IN_PLACE; then
-    echo "   (dry run) would write it to $OUT once the Secret is in place"
+step "4. Secrets Manager $APP_SECRET (Helm secrets)"
+aws secretsmanager get-secret-value --secret-id "$APP_SECRET" --query SecretString --output text > "$WORK/app.json" \
+    || die "cannot read $APP_SECRET from Secrets Manager"
+jq -e '."cluster-configs".secrets["egov-notification-mail"]' "$WORK/app.json" >/dev/null || die "$APP_SECRET has no egov-notification-mail entry"
+k -n "$NS" get secret "$SECRET" -o go-template='{{.data.mailsenderusername | base64decode}}' > "$WORK/user"
+k -n "$NS" get secret "$SECRET" -o go-template='{{.data.mailsenderpassword | base64decode}}' > "$WORK/password"
+if jq -e --rawfile u "$WORK/user" --rawfile p "$WORK/password" \
+    '."cluster-configs".secrets["egov-notification-mail"] | .mailsenderusername==$u and .mailsenderpassword==$p' "$WORK/app.json" >/dev/null; then
+    ok "$APP_SECRET has the Secret's mail credentials"
+elif $APPLY; then
+    jq -c --rawfile u "$WORK/user" --rawfile p "$WORK/password" \
+        '."cluster-configs".secrets["egov-notification-mail"] += {mailsenderusername:$u, mailsenderpassword:$p}' "$WORK/app.json" > "$WORK/app-new.json"
+    aws secretsmanager put-secret-value --secret-id "$APP_SECRET" --secret-string "file://$WORK/app-new.json" >/dev/null
+    ok "$APP_SECRET updated with the Secret's mail credentials"
 else
-    ( umask 077
-      U=$(k -n "$NS" get secret "$SECRET" -o go-template='{{.data.mailsenderusername | base64decode}}')
-      P=$(k -n "$NS" get secret "$SECRET" -o go-template='{{.data.mailsenderpassword | base64decode}}')
-      printf '    egov-notification-mail:\n      namespace: [egov]\n      mailsenderusername: %s\n      mailsenderpassword: %s\n' "$U" "$P" > "$OUT" )
-    chmod 600 "$OUT"
-    ok "written to $OUT (mode 600): paste it over the egov-notification-mail block of dev-secrets.yaml, then delete the file"
+    echo "   (dry run) update the egov-notification-mail entry of $APP_SECRET to the Secret's values"
 fi
+rm -f "$WORK/app.json" "$WORK/app-new.json" "$WORK/user" "$WORK/password"
