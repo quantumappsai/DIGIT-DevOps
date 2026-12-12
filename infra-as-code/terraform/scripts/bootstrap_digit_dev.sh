@@ -31,8 +31,8 @@
 #
 # Needs: kubectl, curl, jq.
 #
-#   ./infra-as-code/terraform/scripts/bootstrap_digit_dev.sh dev --tenant qappstest --email someone@quantumapps.ai
-#   ./infra-as-code/terraform/scripts/bootstrap_digit_dev.sh dev --tenant qappstest --email someone@quantumapps.ai --no-admin-email-code --apply
+#   ./infra-as-code/terraform/scripts/bootstrap_digit_dev.sh dev --tenant quantumapps --email someone@quantumapps.ai
+#   ./infra-as-code/terraform/scripts/bootstrap_digit_dev.sh dev --tenant quantumapps --email someone@quantumapps.ai --no-admin-email-code --apply
 set -euo pipefail
 
 export AWS_PROFILE="${AWS_PROFILE:-aws-dev}" AWS_REGION="${AWS_REGION:-us-west-2}" AWS_PAGER=""
