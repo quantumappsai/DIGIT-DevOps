@@ -14,10 +14,16 @@ with `--apply`. Every command block below starts from the repository root.
 Nothing is needed from any one machine. Everything secret is in AWS Secrets Manager, and the rest is in
 this repository.
 
-- **Any terminal** signed in to the Dev account as `qapps_devops_user` (profile `aws-dev`), with the
+- **Any terminal** signed in to the Dev account as `qapps_devops_user` or `qapps_admin_user` (profile `aws-dev`; both are cluster admins), with the
   repository checked out on `dev`. Use a laptop or a long-lived shell, not CloudShell, whose sessions time out.
 - **Tools:** `aws`, `terraform`, `kubectl`, `helm` 3 with `helm-diff` and `helm-secrets`, `helmfile` 1.x,
-  `jq`, `curl`, `python3`, `go` (`install_dependencies_mac.sh` installs most of them).
+  `jq`, `curl`, `python3`, `go`. Homebrew's `helm` is Helm 4, and its `helmfile` pulls that in, so on a Mac:
+  ```bash
+  brew install helm@3 && brew link --force helm@3
+  brew install --ignore-dependencies helmfile
+  helm plugin install https://github.com/databus23/helm-diff
+  helm plugin install https://github.com/jkroepke/helm-secrets
+  ```
 - **Secrets** (Secrets Manager, Dev account, us-west-2; teardown keeps them; the repo is public, so they are never committed):
   - `digit_dev_db_secret`: database name, host, port, user and the master password (Terraform's `db_password`).
   - `digit_dev_app_secret`: the Helm secrets for `cluster-configs` (database, Keycloak clients, HMAC,
@@ -74,6 +80,8 @@ export TF_VAR_db_password="$(aws secretsmanager get-secret-value --secret-id dig
    (cd saas-partner-template && helmfile -l product=lpms apply)
    (cd saas-partner-template && helmfile -l product=studio apply)
    ```
+   The Studio releases end as failed: 8 of 10 Studio services do not start in this deployment; the
+   rest of the rebuild does not depend on them.
    OpenBao makes a new root token and unseal key on each deploy and keeps them in Secret
    `openbao/openbao-init`; nothing to save outside the cluster.
 6. **Mail key, on every rebuild.** Teardown deletes the SES user's access key, so the one in
