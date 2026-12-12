@@ -108,6 +108,11 @@ cluster-configs:
         redis-address: valkey.backbone:6379
         redis-host: valkey.backbone
         redis-port: "6379"
+        # Mail via Amazon SES (us-west-2, dev.notify.quantumapps.in). SMTP user + SES SMTP password of IAM user
+        # quantumapps-dev-digit-ses-smtp go in dev-secrets.yaml as egov-notification-mail
+        smtp-host: email-smtp.us-west-2.amazonaws.com
+        smtp-port: "587"
+        mail-sender-name: QuantumApps DIGIT (dev)
         # LPMS UIs proxy their API calls to Kong (appType react: API_PROXY_TARGET)
         gateway-proxy-target: http://kong-proxy.egov:8000
     egov-service-host:
@@ -280,10 +285,16 @@ kong:
           valueFrom: {configMapKeyRef: {name: egov-config, key: db-name}}
 
 # Image tags: the same build for every service (change one service = change its two tags)
-account: &svc
-  image: {tag: v3.0.3-beta-1976d84}
-  initContainers: {dbMigration: {image: {tag: v3.0.3-beta-1976d84}}}
-  ingress: *tls
+account:
+  <<: &svc
+    image: {tag: v3.0.3-beta-1976d84}
+    initContainers: {dbMigration: {image: {tag: v3.0.3-beta-1976d84}}}
+    ingress: *tls
+  extraEnv: &smtpFrom
+    # the charts read the From address from the SMTP user; with SES that user is an access key id
+    app: |
+      - name: SMTP_FROM_ADDRESS
+        value: "digit@dev.notify.quantumapps.in"
 apportion: *svc
 billing: *svc
 boundary: *svc
@@ -293,7 +304,9 @@ idgen: *svc
 individual: *svc
 localization: *svc
 mdms-v2: *svc
-notification: *svc
+notification:
+  <<: *svc
+  extraEnv: *smtpFrom
 pg-service: *svc
 registry: *svc
 template-config: *svc
