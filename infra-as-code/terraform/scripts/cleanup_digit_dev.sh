@@ -61,7 +61,7 @@ step() { echo; echo "== $* =="; }
 
 # ---------------------------------------------------------------------------------------------
 step "0. Safety checks"
-for t in aws jq kubectl helm helmfile sops terraform; do
+for t in aws jq kubectl helm helmfile git terraform; do
     command -v "$t" >/dev/null || { echo "❌ $t not found" >&2; exit 1; }
 done
 PLUGINS=$(helm plugin list) || { echo "❌ helm cannot list its plugins" >&2; exit 1; }
