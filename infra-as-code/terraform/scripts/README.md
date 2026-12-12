@@ -103,6 +103,9 @@ export TF_VAR_db_password="$(aws secretsmanager get-secret-value --secret-id dig
    ```
    It takes about 5 minutes. Two onboarding steps report failures on every tenant (document
    categories; notify providers and templates); the script shows them as warnings and carries on.
+   Shortly after a rebuild the spot node group can replace its first nodes, which restarts every
+   pod; if the script stops on Keycloak or a port-forward, wait until `kubectl get pods -A` is
+   ready again and re-run it (it skips what is already done).
 9. **Admin password.** DIGIT cannot e-mail it yet: in the Keycloak console
    (https://digit.quantumapps.in/keycloak/admin/, user and password in Secret `egov/kc-admin`), realm
    `QUANTUMAPPS` → Users → the admin → Credentials → set a password, not temporary.
@@ -138,6 +141,7 @@ notification and notify, then deletes the old key.
 
 - DIGIT's own e-mail does not go out: notify's only e-mail provider has `smtp.gmail.com` fixed in
   code, so the SES credentials are refused there.
-- No service templates (master tenant), so the admin screen cannot create a licence service yet.
+- No service templates: the admin screen reads them from master tenant `default`, which has none, so
+  the template list on Add service is empty.
 - 8 of 10 Studio services do not start.
 - The account API (`/accounts/v3/tenants`) is open without a token.
