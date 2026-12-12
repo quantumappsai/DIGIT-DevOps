@@ -33,3 +33,7 @@ Session.vim
 .history
 *.terraform
 *.tfstate
+
+# Plain Helm secrets, written from Secrets Manager (digit_dev_app_secret) for a deploy. Never commit.
+saas-partner-template/environments/*-secrets.yaml
+!saas-partner-template/environments/example-secrets.yaml
