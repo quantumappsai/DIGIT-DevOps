@@ -70,7 +70,13 @@ variable "instance_types_map" {
   description = "Map of instance types per architecture"
   type = map(list(string))
   default = {
-    x86_64 = ["m5a.xlarge", "m5.xlarge", "m6a.xlarge", "m6i.xlarge"]  # QuantumApps dev trial: all 4 vCPU / 16 GiB, for spot capacity
+    # QuantumApps dev trial: all 4 vCPU / 16 GiB and offered in us-west-2a; many types so spot capacity is
+    # easier to get (with 4 types the nodes were replaced every few minutes)
+    x86_64 = [
+      "m5a.xlarge", "m5.xlarge", "m5ad.xlarge", "m5d.xlarge", "m5dn.xlarge", "m5n.xlarge",
+      "m6a.xlarge", "m6i.xlarge", "m6id.xlarge", "m6in.xlarge",
+      "m7a.xlarge", "m7i.xlarge", "m7i-flex.xlarge",
+    ]
     arm64  = ["t4g.xlarge"]
   }
 }
