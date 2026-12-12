@@ -19,7 +19,8 @@
 # Deletes only: apps and disks inside cluster quantumapps-dev-digit (kube context checked), the record
 # digit.quantumapps.in, the quantumapps-dev-digit-* buckets and lock table, and what is in this Terraform state.
 # Any failed check or read stops the script instead of being treated as "nothing there".
-# Runs from a local terminal (not CloudShell) as qapps_devops_user (profile aws-dev).
+# Runs from a local terminal (not CloudShell) as qapps_devops_user or qapps_admin_user (profile aws-dev),
+# the two users pinned as cluster admins in Terraform.
 #
 # Needs: aws, jq, kubectl, helm (+ helm-diff, helm-secrets), helmfile, terraform.
 # Secrets come from AWS Secrets Manager, which this script does not delete: the database password from
@@ -38,7 +39,7 @@ ENV_NAME="${1:-}"; APPLY=false
 case "${2:-}" in --apply) APPLY=true ;; "") ;; *) echo "usage: $0 dev [--apply]" >&2; exit 1 ;; esac
 
 ACCOUNT="401172147355"
-EXPECTED_ARN="arn:aws:iam::${ACCOUNT}:user/qapps_devops_user"
+ALLOWED_ARNS="arn:aws:iam::${ACCOUNT}:user/qapps_devops_user arn:aws:iam::${ACCOUNT}:user/qapps_admin_user"
 CLUSTER="quantumapps-dev-digit"
 FILES_BUCKET="quantumapps-dev-digit-files-${ACCOUNT}"
 SES_USER="${CLUSTER}-ses-smtp"
@@ -68,7 +69,7 @@ for pl in diff secrets; do
     awk -v p="$pl" '$1==p{f=1} END{exit !f}' <<<"$PLUGINS" || { echo "❌ helm plugin ${pl} not installed" >&2; exit 1; }
 done
 WHO=$(aws sts get-caller-identity --query Arn --output text)
-[[ "$WHO" == "$EXPECTED_ARN" ]] || { echo "❌ Running as ${WHO}, expected ${EXPECTED_ARN}" >&2; exit 1; }
+[[ " ${ALLOWED_ARNS} " == *" ${WHO} "* ]] || { echo "❌ Running as ${WHO}, expected one of: ${ALLOWED_ARNS}" >&2; exit 1; }
 [[ "$AWS_REGION" == us-west-2 ]] || { echo "❌ Region ${AWS_REGION}, expected us-west-2" >&2; exit 1; }
 export TF_VAR_db_password
 TF_VAR_db_password="$(aws secretsmanager get-secret-value --secret-id "$DB_SECRET" --query SecretString --output text | jq -r .password)" \

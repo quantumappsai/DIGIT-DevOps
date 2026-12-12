@@ -14,7 +14,7 @@ with `--apply`. Every command block below starts from the repository root.
 Nothing is needed from any one machine. Everything secret is in AWS Secrets Manager, and the rest is in
 this repository.
 
-- **Any terminal** signed in to the Dev account as `qapps_devops_user` (profile `aws-dev`), with the
+- **Any terminal** signed in to the Dev account as `qapps_devops_user` or `qapps_admin_user` (profile `aws-dev`; both are cluster admins), with the
   repository checked out on `dev`. Use a laptop or a long-lived shell, not CloudShell, whose sessions time out.
 - **Tools:** `aws`, `terraform`, `kubectl`, `helm` 3 with `helm-diff` and `helm-secrets`, `helmfile` 1.x,
   `jq`, `curl`, `python3`, `go` (`install_dependencies_mac.sh` installs most of them).
