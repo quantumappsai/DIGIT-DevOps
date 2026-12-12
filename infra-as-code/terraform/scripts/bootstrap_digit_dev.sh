@@ -21,6 +21,8 @@
 #      Run with the auth-server token; the service account holds SUPERUSER and ADMIN only for this step.
 #   6. --no-admin-email-code: turns off the e-mail code step of the realm's Admin flow (dev only,
 #      while e-mail does not deliver). Without it the step is left as it is.
+#  6b. Roles of the tenant admin (--email): ADMIN, EMPLOYEE, LPMS_SYSTEM_ADMIN and SUPERUSER, so one
+#      sign-in opens the admin and employee screens. The account service gives only some of them.
 #   7. Check: the tenant's admin menu entries exist in MDMS.
 #
 # Dry run unless --apply: reads and reports, changes nothing. Any failed check stops the script.
@@ -283,6 +285,27 @@ else
             run curl -sf -X PUT -H "Authorization: Bearer $ADM" -H 'Content-Type: application/json' \
                 "$RB/authentication/flows/$FE/executions" -d "$(echo "$ADMIN_OTP" | jq -c '.requirement="DISABLED"')"
         fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------------------------
+step "6b. Roles of $EMAIL (realm $TENANT)"
+ADMIN_USER_ROLES="ADMIN EMPLOYEE LPMS_SYSTEM_ADMIN SUPERUSER"
+if [[ "$TENANT_EXISTS" == 0 ]]; then
+    echo "   (dry run) grant $ADMIN_USER_ROLES to $EMAIL once the tenant exists"
+else
+    ADM=$(kc_admin_token)
+    UID_=$(curl -sf -H "Authorization: Bearer $ADM" "$RB/users?email=$(jq -rn --arg e "$EMAIL" '$e|@uri')&exact=true" | jq -r '.[0].id // empty')
+    [[ -n "$UID_" ]] || die "realm $TENANT has no user $EMAIL (the account service makes it with the tenant)"
+    HAVE=$(curl -sf -H "Authorization: Bearer $ADM" "$RB/users/$UID_/role-mappings/realm" | jq -r '[.[].name] | join(" ")')
+    MISSING=""; for r in $ADMIN_USER_ROLES; do [[ " $HAVE " == *" $r "* ]] || MISSING="$MISSING $r"; done
+    if [[ -z "$MISSING" ]]; then
+        ok "$EMAIL has $ADMIN_USER_ROLES"
+    else
+        todo "granting$MISSING to $EMAIL"
+        GRANT=$(curl -sf -H "Authorization: Bearer $ADM" "$RB/roles" | jq -c --arg m "$MISSING" '($m | split(" ") | map(select(. != ""))) as $w | [.[] | select(.name as $n | $w | index($n)) | {id,name}]')
+        [[ $(jq length <<<"$GRANT") -eq $(wc -w <<<"$MISSING") ]] || die "realm $TENANT lacks some of:$MISSING (has LPMS onboarding run?)"
+        run curl -sf -X POST -H "Authorization: Bearer $ADM" -H 'Content-Type: application/json' "$RB/users/$UID_/role-mappings/realm" -d "$GRANT"
     fi
 fi
 

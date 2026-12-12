@@ -94,7 +94,9 @@ export TF_VAR_db_password="$(aws secretsmanager get-secret-value --secret-id dig
    ```bash
    rm saas-partner-template/environments/dev-secrets.yaml
    ```
-8. **Make the app usable**: platform tenant, a tenant, its Keycloak client, LPMS onboarding, menus.
+8. **Make the app usable**: platform tenant, a tenant, its Keycloak client, LPMS onboarding, menus,
+   and the roles of the admin user (`ADMIN`, `EMPLOYEE`, `LPMS_SYSTEM_ADMIN`, `SUPERUSER`), so one sign-in
+   opens the admin and employee screens.
    Tenant names take lowercase letters, digits and `_` only (LPMS rejects hyphens).
    ```bash
    ./infra-as-code/terraform/scripts/bootstrap_digit_dev.sh dev --tenant qappstest --email <admin e-mail> --no-admin-email-code --apply
