@@ -7,6 +7,8 @@
 #   3. Wait until the load balancer that Kubernetes created is deleted (else terraform destroy fails at the VPC)
 #   4. DNS record digit.quantumapps.in (only that record, zone quantumapps.in)
 #   5. Files bucket quantumapps-dev-digit-files-401172147355 (all object versions; the bucket has no force_destroy)
+#  5b. Access keys of IAM user quantumapps-dev-digit-ses-smtp (made outside Terraform by ses_smtp_credentials.sh;
+#      Terraform cannot delete a user that still has keys)
 #   6. terraform destroy of infra-as-code/terraform/aws (EKS, nodes, RDS without final snapshot, VPC, IAM, KMS key)
 #   7. State storage: bucket quantumapps-dev-digit-tf-state-401172147355 and its DynamoDB lock table
 #      (the code has prevent_destroy on the bucket, so it is removed here, after step 6 succeeded)
@@ -38,6 +40,7 @@ ACCOUNT="401172147355"
 EXPECTED_ARN="arn:aws:iam::${ACCOUNT}:user/qapps_devops_user"
 CLUSTER="quantumapps-dev-digit"
 FILES_BUCKET="quantumapps-dev-digit-files-${ACCOUNT}"
+SES_USER="${CLUSTER}-ses-smtp"
 STATE_BUCKET="quantumapps-dev-digit-tf-state-${ACCOUNT}"
 LOCK_TABLE="$STATE_BUCKET"
 ZONE_ID="Z04816891J2YYYADQT0PN"          # quantumapps.in
@@ -235,6 +238,26 @@ empty_bucket() {
 
 step "5. Files bucket ${FILES_BUCKET}"
 empty_bucket "$FILES_BUCKET"
+
+# ---------------------------------------------------------------------------------------------
+step "5b. Access keys of IAM user ${SES_USER}"
+# Only "NoSuchEntity" means the user is gone; any other error stops the script.
+if SES_KEYS=$(aws iam list-access-keys --user-name "$SES_USER" --query 'AccessKeyMetadata[].AccessKeyId' --output text 2>"/tmp/ses-keys.err.$$"); then
+    rm -f "/tmp/ses-keys.err.$$"
+    if [[ -z "$SES_KEYS" || "$SES_KEYS" == None ]]; then
+        echo "✅ No access keys on ${SES_USER}"
+    else
+        for key in $SES_KEYS; do
+            echo "   access key ${key:0:8}… on ${SES_USER}"
+            run aws iam delete-access-key --user-name "$SES_USER" --access-key-id "$key"
+        done
+        $APPLY && echo "✅ Access keys deleted (terraform destroy removes the user)"
+    fi
+elif grep -q NoSuchEntity "/tmp/ses-keys.err.$$"; then
+    rm -f "/tmp/ses-keys.err.$$"; echo "✅ No user ${SES_USER}"
+else
+    echo "❌ Cannot list access keys of ${SES_USER}: $(cat "/tmp/ses-keys.err.$$")" >&2; rm -f "/tmp/ses-keys.err.$$"; exit 1
+fi
 
 # ---------------------------------------------------------------------------------------------
 step "6. terraform destroy (${TF_DIR})"
