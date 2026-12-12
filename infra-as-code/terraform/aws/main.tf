@@ -222,6 +222,9 @@ module "eks" {
   kubernetes_version = var.kubernetes_version
   vpc_id          = module.network.vpc_id
   enable_cluster_creator_admin_permissions = true
+  # QuantumApps dev trial: key admin pinned to the user that created the cluster; left empty, the module uses
+  # whoever runs terraform and rewrites the key policy on every run by a different user
+  kms_key_administrators = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:user/qapps_devops_user"]
   endpoint_public_access  = true
   endpoint_private_access = true
   endpoint_public_access_cidrs = var.endpoint_public_access_cidrs
@@ -293,6 +296,8 @@ module "eks_managed_node_group" {
   max_size     = var.max_worker_nodes
   desired_size = var.desired_worker_nodes
   instance_types = local.selected_instance_types
+  # QuantumApps dev trial: spot nodes to cut cost (several 4 vCPU / 16 GiB types so spot capacity is easier to get)
+  capacity_type  = var.node_capacity_type
   ebs_optimized  = "true"
   iam_role_additional_policies = {
     CSI_DRIVER_POLICY = "arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"

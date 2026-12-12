@@ -70,7 +70,13 @@ variable "instance_types_map" {
   description = "Map of instance types per architecture"
   type = map(list(string))
   default = {
-    x86_64 = ["m5a.xlarge"]
+    # QuantumApps dev trial: all 4 vCPU / 16 GiB and offered in us-west-2a; many types so spot capacity is
+    # easier to get (with 4 types the nodes were replaced every few minutes)
+    x86_64 = [
+      "m5a.xlarge", "m5.xlarge", "m5ad.xlarge", "m5d.xlarge", "m5dn.xlarge", "m5n.xlarge",
+      "m6a.xlarge", "m6i.xlarge", "m6id.xlarge", "m6in.xlarge",
+      "m7a.xlarge", "m7i.xlarge", "m7i-flex.xlarge",
+    ]
     arm64  = ["t4g.xlarge"]
   }
 }
@@ -80,6 +86,17 @@ variable "instance_types" {
   description = "List of instance types to use (optional — overrides architecture defaults)"
   type        = list(string)
   default     = []
+}
+
+# QuantumApps dev trial: node group capacity type, SPOT or ON_DEMAND (eGov default is ON_DEMAND)
+variable "node_capacity_type" {
+  description = "Capacity type of the worker node group: SPOT or ON_DEMAND"
+  type        = string
+  default     = "SPOT"
+  validation {
+    condition     = contains(["SPOT", "ON_DEMAND"], var.node_capacity_type)
+    error_message = "node_capacity_type must be SPOT or ON_DEMAND."
+  }
 }
 
 variable "min_worker_nodes" {
