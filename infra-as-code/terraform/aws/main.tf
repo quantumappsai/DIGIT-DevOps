@@ -58,6 +58,8 @@ resource "aws_iam_access_key" "filestore_key" {
 }
 
 resource "kubernetes_namespace" "namespace" {
+  # wait for the cluster admin access entries; without it a fresh build fails here and needs a second apply
+  depends_on = [module.eks]
   metadata {
     name = var.filestore_namespace
   }
@@ -442,6 +444,8 @@ provider "kubernetes" {
 }
 
 resource "kubernetes_storage_class" "ebs_csi_encrypted_gp3_storage_class" {
+  # wait for the cluster admin access entries; without it a fresh build fails here and needs a second apply
+  depends_on = [module.eks]
   metadata {
     name = "gp3"
     annotations = {
