@@ -94,17 +94,19 @@ export TF_VAR_db_password="$(aws secretsmanager get-secret-value --secret-id dig
    ```bash
    rm saas-partner-template/environments/dev-secrets.yaml
    ```
-8. **Make the app usable**: platform tenant, a tenant, its Keycloak client, LPMS onboarding, menus.
+8. **Make the app usable**: platform tenant, a tenant, its Keycloak client, LPMS onboarding, menus,
+   and the roles of the admin user (`ADMIN`, `EMPLOYEE`, `LPMS_SYSTEM_ADMIN`, `SUPERUSER`), so one sign-in
+   opens the admin and employee screens.
    Tenant names take lowercase letters, digits and `_` only (LPMS rejects hyphens).
    ```bash
-   ./infra-as-code/terraform/scripts/bootstrap_digit_dev.sh dev --tenant qappstest --email <admin e-mail> --no-admin-email-code --apply
+   ./infra-as-code/terraform/scripts/bootstrap_digit_dev.sh dev --tenant quantumapps --email <admin e-mail> --no-admin-email-code --apply
    ```
    It takes about 5 minutes. Two onboarding steps report failures on every tenant (document
    categories; notify providers and templates); the script shows them as warnings and carries on.
 9. **Admin password.** DIGIT cannot e-mail it yet: in the Keycloak console
    (https://digit.quantumapps.in/keycloak/admin/, user and password in Secret `egov/kc-admin`), realm
-   `QAPPSTEST` → Users → the admin → Credentials → set a password, not temporary.
-10. **Sign in** at https://digit.quantumapps.in/license/admin/QAPPSTEST (also `/license/employee/QAPPSTEST`).
+   `QUANTUMAPPS` → Users → the admin → Credentials → set a password, not temporary.
+10. **Sign in** at https://digit.quantumapps.in/license/admin/QUANTUMAPPS (also `/license/employee/QUANTUMAPPS`).
     The citizen screen signs in by SMS code, which is not set up.
 
 Any later helmfile run (an upgrade, a `dev.yaml` change) starts with `secrets_digit_dev.sh dev --apply`
