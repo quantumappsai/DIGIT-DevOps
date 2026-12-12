@@ -624,7 +624,7 @@ license-certificate:
 # UIs. TODO: tenant ids once the tenants exist (empty renders, nothing fails)
 license-admin:
   image: {tag: dev-test-2aaa09a}
-  masterTenantId: ""
+  masterTenantId: "default"             # same master tenant as license-certificate's MASTER_TENANT_SCHEMA
   ingress: *tls
 license-citizen:
   image: {tag: dev-test-2aaa09a}
