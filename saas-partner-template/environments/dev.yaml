@@ -108,6 +108,11 @@ cluster-configs:
         redis-address: valkey.backbone:6379
         redis-host: valkey.backbone
         redis-port: "6379"
+        # Mail via Amazon SES (us-west-2, dev.notify.quantumapps.in). SMTP user + SES SMTP password of IAM user
+        # quantumapps-dev-digit-ses-smtp go in dev-secrets.yaml as egov-notification-mail
+        smtp-host: email-smtp.us-west-2.amazonaws.com
+        smtp-port: "587"
+        mail-sender-name: QuantumApps DIGIT (dev)
         # LPMS UIs proxy their API calls to Kong (appType react: API_PROXY_TARGET)
         gateway-proxy-target: http://kong-proxy.egov:8000
     egov-service-host:
@@ -171,6 +176,10 @@ ingress-nginx:
         # cloud-specific load balancer settings go here, e.g. AWS:
         #   service.beta.kubernetes.io/aws-load-balancer-type: nlb
         # Azure: service.beta.kubernetes.io/azure-load-balancer-health-probe-request-path: /healthz
+    addHeaders:
+      # Chart value allows frames only from *.digit.org, which stops the Keycloak admin console
+      # (its sign-in check runs in a same-site frame): frames limited to this site instead
+      Content-Security-Policy: "default-src 'self' https: 'unsafe-eval' 'unsafe-inline'; object-src 'none'; img-src 'self' https: data: blob:; style-src https: blob: 'unsafe-inline'; worker-src 'self' blob:; font-src 'self' https: data: blob:; child-src 'self' https: data: blob:; frame-src 'self'; frame-ancestors 'self';"
 
 valkey: {}
 
@@ -280,10 +289,16 @@ kong:
           valueFrom: {configMapKeyRef: {name: egov-config, key: db-name}}
 
 # Image tags: the same build for every service (change one service = change its two tags)
-account: &svc
-  image: {tag: v3.0.3-beta-1976d84}
-  initContainers: {dbMigration: {image: {tag: v3.0.3-beta-1976d84}}}
-  ingress: *tls
+account:
+  <<: &svc
+    image: {tag: v3.0.3-beta-1976d84}
+    initContainers: {dbMigration: {image: {tag: v3.0.3-beta-1976d84}}}
+    ingress: *tls
+  extraEnv: &smtpFrom
+    # the charts read the From address from the SMTP user; with SES that user is an access key id
+    app: |
+      - name: SMTP_FROM_ADDRESS
+        value: "digit@dev.notify.quantumapps.in"
 apportion: *svc
 billing: *svc
 boundary: *svc
@@ -292,8 +307,16 @@ employee: *svc
 idgen: *svc
 individual: *svc
 localization: *svc
-mdms-v2: *svc
-notification: *svc
+mdms-v2:
+  <<: *svc
+  extraEnv:
+    # the image has spring.redis.host=redis.backbone built in; the backbone runs Valkey as valkey.backbone
+    app: |
+      - name: SPRING_REDIS_HOST
+        valueFrom: {configMapKeyRef: {name: egov-config, key: redis-host}}
+notification:
+  <<: *svc
+  extraEnv: *smtpFrom
 pg-service: *svc
 registry: *svc
 template-config: *svc
@@ -324,6 +347,211 @@ filestore:
 otp:
   <<: *svc
   vault-enabled: "true"             # the chart leaves VAULT_ENABLED empty otherwise
+  # The chart's env (otp chart 3.2.2) with one change: NOTIFY_BASE_URL from key notify, not notification.
+  # otp posts to notify/v3/notifications, which only the notify service serves (notification answers 404,
+  # so no OTP or account e-mail is sent). Re-copy from the chart's values when the otp chart version moves.
+  env: |
+    # ── Service ───────────────────────────────────────────────────────────
+    - name: SERVER_PORT
+      value: {{ .Values.httpPort | quote }}
+    - name: SERVER_CONTEXT_PATH
+      value: {{ index .Values "context-path" | default (printf "/%s" .Values.ingress.context) | quote }}
+
+    # ── OTP ───────────────────────────────────────────────────────────────
+    - name: OTP_LENGTH
+      value: {{ index .Values "otp-length" | quote }}
+    - name: OTP_CHARSET
+      value: {{ index .Values "otp-charset" | quote }}
+    - name: OTP_LIFETIME_SECONDS
+      value: {{ index .Values "otp-lifetime-seconds" | quote }}
+    - name: RESEND_DELAY_SECONDS
+      value: {{ index .Values "resend-delay-seconds" | quote }}
+    - name: MAX_RESEND_COUNT
+      value: {{ index .Values "max-resend-count" | quote }}
+    - name: MAX_VERIFY_ATTEMPTS
+      value: {{ index .Values "max-verify-attempts" | quote }}
+    - name: USE_SINGLE_ACTIVE_OTP
+      value: {{ index .Values "use-single-active-otp" | quote }}
+    - name: RESEND_SAME_CODE
+      value: {{ index .Values "resend-same-code" | quote }}
+    - name: MAX_GENERATE_PER_DEST_HOUR
+      value: {{ index .Values "max-generate-per-dest-hour" | quote }}
+    - name: MAX_GENERATE_PER_IP_HOUR
+      value: {{ index .Values "max-generate-per-ip-hour" | quote }}
+    - name: ENABLE_RATE_LIMIT
+      value: {{ index .Values "enable-rate-limit" | quote }}
+
+    # ── Notification ──────────────────────────────────────────────────────
+    # key `notification` resolves to http://notification:8080/ (pre-java Deployment scaled 0/0; notification is the live service)
+    - name: NOTIFY_BASE_URL
+      valueFrom:
+        configMapKeyRef:
+          key: notify
+          name: egov-service-host
+    - name: NOTIFY_ASYNC
+      value: {{ index .Values "notify-async" | quote }}
+
+    # ── HMAC ──────────────────────────────────────────────────────────────
+    # present-but-empty is worse than absent: Spring prefers it over the default and HmacSHA256 rejects an empty key (generate 503s)
+    - name: HMAC_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: hmac-secret
+          key: hmac-secret
+          optional: true
+
+    # ── Tenant / schema separation ────────────────────────────────────────
+    - name: TENANT_MIGRATION_ENABLED
+      value: {{ index .Values "tenant-migration-enabled" | quote }}
+    # account's tenant-delete event; tenant-migration drops that tenant's schema
+    - name: TENANT_MIGRATION_DELETE_TOPIC
+      value: {{ index .Values "tenant-migration-delete-topic" | quote }}
+    # tenant-migration reads account's tenant list: periodic reconcile, delete check, migrate-on-miss
+    - name: DIGIT_TENANTMIGRATION_ACCOUNT_HOST
+      valueFrom:
+        configMapKeyRef:
+          name: egov-service-host
+          key: account
+    - name: DIGIT_TENANTMIGRATION_DELETE_MODE
+      value: {{ index .Values "tenant-migration-delete-mode" | quote }}
+    - name: DIGIT_TENANTMIGRATION_DELETE_GRACEPERIOD
+      value: {{ index .Values "tenant-migration-delete-grace-period" | quote }}
+    - name: DIGIT_TENANTMIGRATION_RECONCILE_INTERVAL
+      value: {{ index .Values "tenant-migration-reconcile-interval" | quote }}
+    {{- if index .Values "tenant-migration-token-url" }}
+    - name: DIGIT_TENANTMIGRATION_ACCOUNT_TOKENURL
+      value: {{ index .Values "tenant-migration-token-url" | quote }}
+    - name: DIGIT_TENANTMIGRATION_ACCOUNT_CLIENTID
+      value: {{ index .Values "tenant-migration-client-id" | quote }}
+    - name: DIGIT_TENANTMIGRATION_ACCOUNT_CLIENTSECRET
+      valueFrom:
+        secretKeyRef:
+          name: {{ index .Values "tenant-migration-client-secret-name" | quote }}
+          key: client-secret
+    {{- end }}
+    - name: SCHEMA_SEPARATION_MODE
+      value: {{ index .Values "schema-separation-mode" | quote }}
+    - name: SCHEMA_SEPARATION_TOPIC
+      value: {{ index .Values "schema-separation-topic" | quote }}
+
+    # ── App-level migrations ──────────────────────────────────────────────
+    - name: MIGRATION_FLYWAY_LOCATIONS
+      value: {{ index .Values "migration-locations" | quote }}
+    - name: MIGRATION_SCRIPT_PATH
+      value: /opt/digit/migrate.sh
+    - name: MIGRATION_FLYWAY_BIN
+      value: /opt/flyway/flyway
+    - name: MIGRATION_SCHEMA_TABLE
+      value: {{ .Values.initContainers.dbMigration.schemaTable | quote }}
+
+    # ── Kafka ─────────────────────────────────────────────────────────────
+    - name: KAFKA_BROKERS
+      valueFrom:
+        configMapKeyRef:
+          key: kafka-brokers
+          name: egov-config
+    - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+      value: {{ index .Values "kafka-auto-create-topics" | quote }}
+    - name: KAFKA_PARTITION_COUNT
+      value: {{ index .Values "kafka-partitions" | quote }}
+    - name: KAFKA_REPLICATION_FACTOR
+      value: {{ index .Values "kafka-replication-factor" | quote }}
+    - name: KAFKA_CONSUMER_GROUP
+      value: {{ index .Values "kafka-consumer-group" | quote }}
+
+    # ── PubSub ────────────────────────────────────────────────────────────
+    - name: PUBSUB_ENABLED
+      value: {{ index .Values "pubsub-enabled" | quote }}
+    - name: PUBSUB_TYPE
+      value: {{ index .Values "pubsub-type" | quote }}
+    - name: PUBSUB_TOPIC_GENERATE_OTP
+      value: {{ index .Values "topic-generate-otp" | quote }}
+    - name: PUBSUB_TOPIC_RESEND_OTP
+      value: {{ index .Values "topic-resend-otp" | quote }}
+    - name: PUBSUB_TOPIC_VERIFY_OTP
+      value: {{ index .Values "topic-verify-otp" | quote }}
+    - name: PUBSUB_TOPIC_INVALIDATE_OTP
+      value: {{ index .Values "topic-invalidate-otp" | quote }}
+
+    # ── Redis ─────────────────────────────────────────────────────────────
+    - name: REDIS_HOST
+      valueFrom:
+        configMapKeyRef:
+          name: egov-config
+          key: redis-host
+    - name: REDIS_PORT
+      valueFrom:
+        configMapKeyRef:
+          name: egov-config
+          key: redis-port
+    - name: REDIS_PASSWORD
+    - name: REDIS_DB
+      value: {{ index .Values "redis-db" | quote }}
+    - name: REDIS_ADDRESS
+      valueFrom:
+        configMapKeyRef:
+          name: egov-config
+          key: redis-address
+    - name: REDIS_CONSUMER_GROUP
+      value: {{ index .Values "redis-consumer-group" | quote }}
+    - name: REDIS_CONSUMER_ID
+      value: {{ index .Values "redis-consumer-id" | quote }}
+    - name: REDIS_RETENTION_DAYS
+      value: {{ index .Values "redis-retention-days" | quote }}
+    - name: REDIS_MAX_STREAM_LENGTH
+      value: {{ index .Values "redis-max-stream-length" | quote }}
+    - name: REDIS_CLEANUP_INTERVAL
+      value: {{ index .Values "redis-cleanup-interval" | quote }}
+
+    # ── Vault ─────────────────────────────────────────────────────────────
+    - name: VAULT_HOST
+      valueFrom:
+        configMapKeyRef:
+          key: vault
+          name: egov-service-host
+    - name: VAULT_ROLE_ID
+      valueFrom:
+        secretKeyRef:
+          name: vault-approle
+          key: role-id
+          optional: true
+    - name: VAULT_SECRET_ID
+      valueFrom:
+        secretKeyRef:
+          name: vault-approle
+          key: secret-id
+          optional: true
+    - name: VAULT_ENABLED
+      value: {{ index .Values "vault-enabled" | quote }}
+
+    # ── Observability (OpenTelemetry) ─────────────────────────────────────
+    # span switch is MANAGEMENT_TRACING_EXPORT_ENABLED, not MANAGEMENT_TRACING_ENABLED
+    - name: OTEL_ENABLED
+      value: {{ index .Values "otel-enabled" | quote }}
+    - name: OTEL_SERVICE_NAME
+      value: {{ index .Values "otel-service-name" | quote }}
+    - name: OTEL_SERVICE_VERSION
+      value: {{ index .Values "otel-service-version" | quote }}
+    - name: OTEL_METRICS_ENABLED
+      value: {{ index .Values "otel-metrics-enabled" | quote }}
+    - name: PROMETHEUS_PORT
+      value: {{ index .Values "prometheus-port" | quote }}
+    - name: OTEL_TRACES_SAMPLER_ARG
+      value: {{ index .Values "otel-sampler-arg" | quote }}
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      valueFrom:
+        configMapKeyRef:
+          name: egov-config
+          key: otel-exporter-otlp-endpoint
+    - name: CONSOLE_LOGS_ENABLED
+      value: {{ index .Values "console-logs-enabled" | quote }}
+    - name: MANAGEMENT_TRACING_EXPORT_ENABLED
+      value: {{ index .Values "tracing-export-enabled" | quote }}
+    - name: MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT
+      valueFrom:
+        configMapKeyRef:
+          name: egov-config
+          key: otel-tracing-export-otlp-endpoint
 
 notify:
   <<: *svc
@@ -379,6 +607,7 @@ pdf-v3:
   ingress: *tls
 ui-access-control:
   image: {tag: dev-test-0202fa8-2}
+  redis-host: valkey.backbone       # chart default redis.backbone does not exist here
   ingress: *tls
 walt:
   ingress: *tls
